@@ -1,16 +1,15 @@
 /**
  * 语音服务（PRD 4.1.5 / 4.1.6 / 附录 G）
  * - 输入：StepFun ASR（SSE 主路径）→ Web Speech API（兜底）→ 纯文字（降级）
- * - 输出：StepFun TTS（WebSocket 流式）→ 浏览器 speechSynthesis（兜底，无 key 可用）→ 纯文字（降级，保底可用）
+ * - 输出：Qwen3 TTS（HTTP PCM 流式）→ 浏览器 speechSynthesis → 纯文字
  * - barge-in v1：用户开始说话/输入即停止当前 AI 播报（TC-04：300ms 内停止）
- * - 所有 StepFun 凭证经 /api/tts-token、/api/asr-token 服务端签发，前端不持 key（C9）
+ * - StepFun / Qwen 密钥只保存在服务端，前端不持 key（C9）
  *
- * 说明：StepFun 事件协议以附录 G 为准实现（tts.text.delta / tts.response.audio.delta /
- * tts.response.subtitle）；任何环节失败自动降级，不阻断群面进行。
+ * 任何语音服务环节失败均自动降级，不阻断群面进行。
  */
 
 export type InputMode = 'stepfun-asr' | 'webspeech' | 'text';
-export type OutputMode = 'stepfun-tts' | 'webspeech-tts' | 'text-only';
+export type OutputMode = 'qwen-tts' | 'webspeech-tts' | 'text-only';
 export interface VoiceCapabilities {
   inputMode: InputMode;
   outputMode: OutputMode;
@@ -77,7 +76,7 @@ export function detectCapabilities(): VoiceCapabilities {
     // iOS Safari 不支持 Web Speech → 纯文字（PRD 2.3：语音输入降级提示）
     inputMode: hasMediaDevices ? 'stepfun-asr' : hasWebSpeech ? 'webspeech' : 'text',
     // 输出三级：StepFun TTS → 浏览器 speechSynthesis（无 key 兜底）→ 纯文字
-    outputMode: hasMediaDevices ? 'stepfun-tts' : hasSpeechSynthesis ? 'webspeech-tts' : 'text-only',
+    outputMode: hasMediaDevices ? 'qwen-tts' : hasSpeechSynthesis ? 'webspeech-tts' : 'text-only',
     hasWebSpeech,
     hasSpeechSynthesis,
     hasMediaDevices,
@@ -102,7 +101,7 @@ export class VoiceService {
   private asrFormat: Record<string, unknown> = {};
   private mediaStream: MediaStream | null = null;
 
-  // StepFun TTS 播放（/api/tts 代理 SSE 流）
+  // Qwen TTS 播放（/api/tts 代理 PCM SSE 流）
   private ttsReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private audioCtx: AudioContext | null = null;
   private audioQueue: AudioBufferSourceNode[] = [];
@@ -110,6 +109,7 @@ export class VoiceService {
   // Web Speech TTS 兜底
   private utterance: SpeechSynthesisUtterance | null = null;
   private speaking = false;
+  private playbackRequestId = 0;
   /** WebSpeech 兜底链代数：stopPlayback/cancel 后旧链的 onend 不得再续播下一句 */
   private speechChain = 0;
   private speakingListeners = new Set<(speaking: boolean) => void>();
@@ -131,7 +131,7 @@ export class VoiceService {
     return this.caps;
   }
 
-  /** 初始化：探测 StepFun 凭证可用性，不可用则降级 */
+  /** 初始化：探测 ASR / Qwen TTS 服务端配置，不可用则降级 */
   async init(): Promise<VoiceCapabilities> {
     // ASR 凭证探测
     if (this.inputMode === 'stepfun-asr') {
@@ -145,7 +145,7 @@ export class VoiceService {
       }
     }
     // TTS 凭证探测
-    if (this.outputMode === 'stepfun-tts') {
+    if (this.outputMode === 'qwen-tts') {
       try {
         const res = await fetch('/api/tts-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         if (!res.ok) {
@@ -160,11 +160,13 @@ export class VoiceService {
   }
 
   private setInputMode(mode: InputMode) {
+    if (this.inputMode !== mode) console.info('[voice-metrics] asr_path_fallback', { from: this.inputMode, to: mode });
     this.inputMode = mode;
     this.caps = { ...this.caps, inputMode: mode };
   }
 
   private setOutputMode(mode: OutputMode) {
+    if (this.outputMode !== mode) console.info('[voice-metrics] tts_path_fallback', { from: this.outputMode, to: mode });
     this.outputMode = mode;
     this.caps = { ...this.caps, outputMode: mode };
   }
@@ -372,15 +374,28 @@ export class VoiceService {
   /** 播放 AI 发言（流式 TTS）；text-only 模式为 no-op（界面已展示文字） */
   async speak(text: string, opts: SpeakOptions): Promise<void> {
     if (!text) return;
+    const requestId = ++this.playbackRequestId;
+    const chunks = splitForQwenTts(text, 520);
+    for (const chunk of chunks) {
+      if (requestId !== this.playbackRequestId) return;
+      if (!chunk.trim()) continue;
+      await this.speakChunk(chunk, opts);
+      if (requestId !== this.playbackRequestId) return;
+      if (this.outputMode === 'text-only') return;
+    }
+  }
+
+  private async speakChunk(text: string, opts: SpeakOptions): Promise<void> {
     if (this.outputMode === 'webspeech-tts') {
       return this.speakWebSpeechTts(text, opts);
     }
-    if (this.outputMode !== 'stepfun-tts') return;
+    if (this.outputMode !== 'qwen-tts') return;
 
     // barge-in：停止上一段。代数快照必须在 stopPlayback 之后拍：
     // fetch 建流期间用户抢话会再次自增代数，迟到的音频不得再入队播放。
     this.stopPlayback();
     const generation = this.speechChain;
+    const requestStartedAt = performance.now();
     let stale = false;
     try {
       this.audioCtx = this.audioCtx ?? new AudioContext();
@@ -398,7 +413,10 @@ export class VoiceService {
           ...(opts.instruction ? { instruction: opts.instruction } : {}),
         }),
       });
-      if (!res.ok || !res.body) throw new Error(`TTS 代理失败: ${res.status}`);
+      if (!res.ok || !res.body) {
+        const details = await res.text().catch(() => '');
+        throw new Error(`Qwen TTS 代理失败: ${res.status}${details ? ` ${details.slice(0, 240)}` : ''}`);
+      }
 
       // 抢话/新播报已经顶替本条：丢弃整条流，不点亮说话态、不入队任何音频
       if (this.speechChain !== generation) {
@@ -414,6 +432,7 @@ export class VoiceService {
       const reader = res.body.getReader();
       this.ttsReader = reader;
       this.setSpeaking(true);
+      let receivedFirstAudio = false;
       const decoder = new TextDecoder();
       let buffer = '';
       try {
@@ -443,6 +462,10 @@ export class VoiceService {
               continue; // 忽略单条解析失败
             }
             if (event === 'delta' && typeof data.audio === 'string' && data.audio) {
+              if (!receivedFirstAudio) {
+                receivedFirstAudio = true;
+                console.info('[voice-metrics] tts_first_audio_ms', { ms: Math.round(performance.now() - requestStartedAt) });
+              }
               this.enqueuePcm16(data.audio);
             } else if (event === 'error') {
               throw new Error(String(data.message ?? 'TTS 上游错误'));
@@ -453,9 +476,13 @@ export class VoiceService {
         if (this.ttsReader === reader) this.ttsReader = null;
         reader.releaseLock();
       }
+      console.info('[voice-metrics] tts_stream_complete_ms', {
+        ms: Math.round(performance.now() - requestStartedAt),
+        receivedAudio: receivedFirstAudio,
+      });
     } catch (err) {
       if (!stale) {
-        console.error('StepFun TTS 失败，降级浏览器语音/文字播报:', err);
+        console.error('Qwen TTS 失败，降级浏览器语音/文字播报:', err);
         this.setOutputMode(this.caps.hasSpeechSynthesis ? 'webspeech-tts' : 'text-only');
       }
     } finally {
@@ -556,6 +583,7 @@ export class VoiceService {
 
   /** barge-in v1：立即停止播报（TC-04：300ms 内停止） */
   bargeIn(): void {
+    this.playbackRequestId += 1;
     this.stopPlayback();
   }
 
@@ -604,4 +632,27 @@ export class VoiceService {
     this.mediaStream?.getTracks().forEach((t) => t.stop());
     this.audioCtx?.close().catch(() => undefined);
   }
+}
+
+/** Qwen3-TTS-Flash 单次上限 600 字；按句末/逗号切段，留出长度余量。 */
+function splitForQwenTts(text: string, maxChars: number): string[] {
+  const runes = Array.from(text.trim());
+  if (runes.length <= maxChars) return [text.trim()];
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < runes.length) {
+    let end = Math.min(start + maxChars, runes.length);
+    if (end < runes.length) {
+      const minEnd = start + Math.floor(maxChars * 0.6);
+      for (let i = end; i >= minEnd; i -= 1) {
+        if (/[。！？!?；;，,、\n]/.test(runes[i - 1])) {
+          end = i;
+          break;
+        }
+      }
+    }
+    chunks.push(runes.slice(start, end).join(''));
+    start = end;
+  }
+  return chunks;
 }

@@ -87,7 +87,7 @@ sudo SWAP_SIZE=2G bash scripts/ecs/bootstrap.sh
 sudo -u deploy nano /opt/interview/app.env
 ```
 
-必填：`DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DATABASE_URL`；语音功能另需 `STEPFUN_API_KEY`。
+必填：`DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DATABASE_URL`；Realtime/ASR 语音输入另需 `STEPFUN_API_KEY`，Qwen TTS 语音播报另需 `OPENAI_NEXT_API_KEY`。
 文件权限已设为 `600`，永远不会进 git。
 
 > 数据库二选一：

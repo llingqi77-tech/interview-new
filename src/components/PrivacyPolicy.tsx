@@ -2,7 +2,7 @@ import React from 'react';
 
 /**
  * 隐私政策与用户同意文案（PRD 4.1.9 / I.2）
- * 说明数据用途、保存期限、第三方 API（DeepSeek / StepFun）数据处理。
+ * 说明数据用途、保存期限、第三方 API（DeepSeek / StepFun / OpenAI Next）数据处理。
  */
 
 interface PrivacyPolicyProps {
@@ -43,7 +43,10 @@ const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onClose }) => {
               <b className="text-ink">DeepSeek</b>：处理题目生成、角色发言与面后分析所需的文本内容（题目、对话历史）。
             </li>
             <li>
-              <b className="text-ink">StepFun</b>：处理语音合成（TTS）与语音识别（ASR）所需的文本/音频片段；凭证由服务端短时签发。
+              <b className="text-ink">StepFun</b>：处理实时语音与语音识别（ASR）所需的音频片段；凭证由服务端短时签发。
+            </li>
+            <li>
+              <b className="text-ink">OpenAI Next（Qwen3 TTS）</b>：处理角色播报所需的文本并返回合成音频；API 密钥仅由服务端持有。
             </li>
             <li>API 密钥仅保存在服务端，前端不持有任何密钥。</li>
           </ul>

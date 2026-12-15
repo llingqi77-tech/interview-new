@@ -14,6 +14,7 @@ import {
   registerSpeak,
   registerInterrupt,
   registerUserMissedTurn,
+  registerUserDeclinedTurn,
 } from '../src/engine/turnTaking.ts';
 import { ROLE_CARDS } from '../src/data/roleCards.ts';
 import type { RoleCard } from '../src/types.ts';
@@ -170,4 +171,25 @@ test('调度：正常路径按打分公式选最高分', () => {
   // speak_probability 最高者胜出（ib_analyst 0.85）
   assert.equal(decision.speakerId, highConflict.id);
   assert.equal(decision.reason, 'score');
+});
+
+test('LGD 自由讨论按真人目标占比平衡回合', () => {
+  let state = createTurnState();
+  state = registerSpeak(state, highConflict.id, 1_000);
+  state = registerSpeak(state, highCoop.id, 2_000);
+  state = registerSpeak(state, neutral.id, 3_000);
+  const decision = selectNextSpeaker(cards, state, { now: 4_000, stageUrgency: 0, silenceMs: 0, userTargetShare: 0.5 });
+  assert.equal(decision.speakerId, 'user');
+});
+
+test('LGD 自由讨论：真人达标后 AI 继续；未回应时有再邀请冷却', () => {
+  let balanced = createTurnState();
+  balanced = registerSpeak(balanced, 'user', 1_000);
+  balanced = registerSpeak(balanced, highConflict.id, 2_000);
+  assert.notEqual(selectNextSpeaker(cards, balanced, { now: 3_000, stageUrgency: 0, silenceMs: 0, userTargetShare: 0.5 }).speakerId, 'user');
+
+  let declined = createTurnState();
+  declined = registerSpeak(declined, highConflict.id, 1_000);
+  declined = registerUserDeclinedTurn(declined, 2_000);
+  assert.notEqual(selectNextSpeaker(cards, declined, { now: 3_000, stageUrgency: 0, silenceMs: 0, userTargetShare: 0.5 }).speakerId, 'user');
 });

@@ -37,6 +37,10 @@ export const USER_PROTECTION = {
   missedTurnsForceGrant: 2,
 } as const;
 
+/** LGD 自由讨论希望真人约占一半回合。 */
+export const USER_TARGET_SPEAK_SHARE = 0.5;
+export const USER_SPEAK_SHARE_TOLERANCE = 0.02;
+
 /** 最近发言统计窗口 */
 const RECENT_WINDOW_MS = 60_000;
 
@@ -55,6 +59,8 @@ export interface TurnTakingState {
   userInterruptBonus: number;
   /** 用户连续未获发言权次数 */
   userMissedTurns: number;
+  /** 用户点名后未回应时的再邀请冷却截止时间 */
+  userDeclinedUntil: number;
   /** 当前发言者 */
   currentSpeaker: string | null;
   /** 当前发言开始时间 */
@@ -72,6 +78,7 @@ export function createTurnState(): TurnTakingState {
     userProtectedUntil: 0,
     userInterruptBonus: 0,
     userMissedTurns: 0,
+    userDeclinedUntil: 0,
     currentSpeaker: null,
     currentSpeakStartAt: null,
     userCalledAt: null,
@@ -86,6 +93,8 @@ export interface ScoreContext {
   silenceMs: number;
   /** 用户被打断加成（B.6） */
   userInterruptBonus?: number;
+  /** 仅 LGD 自由讨论启用的真人目标占比。 */
+  userTargetShare?: number;
 }
 
 function clamp01(x: number): number {
@@ -137,13 +146,14 @@ export function computeUserSpeakScore(state: TurnTakingState, ctx: ScoreContext)
   const silence = clamp01(ctx.silenceMs / 15_000);
   const ratio = recentSpeakRatio(state, 'user', ctx.now);
   const bonus = ctx.userInterruptBonus ?? state.userInterruptBonus ?? 0;
-  return (
+  const base = (
     w.w2 * clamp01(ctx.stageUrgency) +
     w.w3 * silence +
     w.w4 * (1 - ratio) +
     w.w5 * (state.topicRelevance.user ?? 0.5) +
     bonus
   );
+  return base + 0.12 + ((ctx.userTargetShare ?? USER_TARGET_SPEAK_SHARE) - ratio) * 0.5;
 }
 
 export interface SpeakerDecision {
@@ -178,9 +188,28 @@ export function selectNextSpeaker(
     return { speakerId: 'user', score: 0, reason: 'fallback_shuffle' };
   }
 
+  const targetShare = ctx.userTargetShare;
+  if (targetShare === undefined) return chooseBestAi(pool, state, ctx, rng);
+  const windowStart = ctx.now - RECENT_WINDOW_MS;
+  let recentTotal = 0;
+  let opportunityTotal = 0;
+  let userOpportunities = 0;
+  for (const [id, times] of Object.entries(state.recentSpeaks)) {
+    const count = times.filter((t) => t >= windowStart).length;
+    recentTotal += count;
+    opportunityTotal += count;
+    if (id === 'user' || id === 'user:declined') userOpportunities += count;
+  }
+  const userShare = opportunityTotal ? userOpportunities / opportunityTotal : 0;
+  const coolingDown = ctx.now < state.userDeclinedUntil || state.currentSpeaker === 'user';
+  if (!coolingDown && recentTotal > 0 && userShare < targetShare - USER_SPEAK_SHARE_TOLERANCE) {
+    return { speakerId: 'user', score: computeUserSpeakScore(state, ctx), reason: 'score' };
+  }
+  const includeUser = !coolingDown && (recentTotal === 0 || userShare <= targetShare + USER_SPEAK_SHARE_TOLERANCE);
+
   let best = pool[0];
   let bestScore = computeSpeakScore(best, state, ctx);
-  const ties: RoleCard[] = [pool[0]];
+  const ties: Array<RoleCard | 'user'> = [pool[0]];
   for (const c of pool.slice(1)) {
     const s = computeSpeakScore(c, state, ctx);
     if (s > bestScore + 1e-9) {
@@ -193,7 +222,37 @@ export function selectNextSpeaker(
     }
   }
 
+  const userScore = includeUser ? computeUserSpeakScore(state, ctx) : -Infinity;
+  if (userScore > bestScore + 1e-9) {
+    bestScore = userScore;
+    ties.length = 0;
+    ties.push('user');
+  } else if (Math.abs(userScore - bestScore) <= 1e-9) ties.push('user');
+
   // B.1：洗牌队列兜底——打平或全部零分时随机（避免可预测/冷场）
+  if (bestScore <= 0 || ties.length > 1) {
+    const selected = pick(ties, rng);
+    return { speakerId: selected === 'user' ? 'user' : selected.id, score: bestScore, reason: 'fallback_shuffle' };
+  }
+  if (ties[0] === 'user') return { speakerId: 'user', score: bestScore, reason: 'score' };
+  const reason: SpeakerDecision['reason'] =
+    (state.consecutiveSpeaks[best.id] ?? 0) >= INTERRUPT_RULES.maxConsecutive ? 'force_yield' : 'score';
+  return { speakerId: best.id, score: bestScore, reason };
+}
+
+function chooseBestAi(pool: RoleCard[], state: TurnTakingState, ctx: ScoreContext, rng: () => number): SpeakerDecision {
+  let best = pool[0];
+  let bestScore = computeSpeakScore(best, state, ctx);
+  const ties = [best];
+  for (const card of pool.slice(1)) {
+    const score = computeSpeakScore(card, state, ctx);
+    if (score > bestScore + 1e-9) {
+      best = card;
+      bestScore = score;
+      ties.length = 0;
+      ties.push(card);
+    } else if (Math.abs(score - bestScore) <= 1e-9) ties.push(card);
+  }
   if (bestScore <= 0 || ties.length > 1) {
     best = pick(ties, rng);
     return { speakerId: best.id, score: bestScore, reason: 'fallback_shuffle' };
@@ -317,4 +376,10 @@ export function registerInterrupt(
 /** 一轮发言权未给到用户时累计（用于 B.6 强制分配） */
 export function registerUserMissedTurn(state: TurnTakingState): TurnTakingState {
   return { ...state, userMissedTurns: state.userMissedTurns + 1 };
+}
+
+export function registerUserDeclinedTurn(state: TurnTakingState, now: number): TurnTakingState {
+  const recentSpeaks = { ...state.recentSpeaks };
+  recentSpeaks['user:declined'] = [...(recentSpeaks['user:declined'] ?? []), now].filter((t) => t >= now - RECENT_WINDOW_MS);
+  return { ...state, recentSpeaks, userDeclinedUntil: now + 20_000 };
 }

@@ -423,7 +423,7 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
             <span className="text-sm text-muted">
               {CONSENT_SUMMARY}
               <span className="block mt-1 text-muted">
-                摄像头分析全部在浏览器本地完成（0 字节上传）；第三方 API（DeepSeek / StepFun）按隐私政策处理数据。
+                摄像头分析全部在浏览器本地完成（0 字节上传）；第三方 API（DeepSeek / StepFun / Qwen TTS）按隐私政策处理数据。
               </span>
             </span>
           </div>

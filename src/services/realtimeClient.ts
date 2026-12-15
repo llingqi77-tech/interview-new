@@ -235,6 +235,7 @@ export class RealtimeClient {
   /** 麦克风管线正在建立：open 与 session.created/updated 可能连续触发，避免重复 getUserMedia */
   private micStarting = false;
   private reconnectAttempt = 0;
+  private connectStartedAt = 0;
   /** 初始建连阶段已用掉的重试次数（收到上游 session.created 后清零） */
   private initialAttempt = 0;
   /** 至少成功建连一次（收到上游 session.created/updated 才算；代理先 101 后 429 不算） */
@@ -393,6 +394,7 @@ export class RealtimeClient {
 
   private connect(url: string = this.currentUrl): void {
     this.currentUrl = url;
+    this.connectStartedAt = Date.now();
     this._state = 'connecting';
     const ws = (this.opts.wsFactory ?? ((target: string) => new WebSocket(target) as unknown as WsLike))(url);
     this.ws = ws;
@@ -582,6 +584,9 @@ export class RealtimeClient {
         // 上游确认会话才算真正建连成功：代理先回 101 再 429 时不能清零退避计数，
         // 否则每轮 500ms 重连永不耗尽，耳会话永远不会走降级。
         this.everOpened = true;
+        if (msg.type === 'session.created') {
+          console.info('[voice-metrics] realtime_session_ready_ms', { ms: Date.now() - this.connectStartedAt, channel: this.channel });
+        }
         this.reconnectAttempt = 0;
         this.initialAttempt = 0;
         if (this.channel !== 'mouth') void this.startMic();
@@ -811,6 +816,5 @@ class MicTapProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('mic-tap', MicTapProcessor);
 `;
-
 
 

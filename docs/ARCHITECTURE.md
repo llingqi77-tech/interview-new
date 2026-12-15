@@ -12,7 +12,8 @@
 Go 后端（backend/，单二进制；Caddy 反代 + TLS）
   │
   ├─ OpenAI 兼容 LLM 端点（Moonshot / MiniMax / StepFun / DeepSeek / 自定义，internal/llmroute 路由）
-  ├─ StepFun（ASR / TTS 短时凭证签发；Realtime 全双工 WSS 代理）
+  ├─ StepFun（ASR；Realtime 全双工 WSS 代理）
+  ├─ OpenAI Next（Qwen3 TTS 流式 PCM 代理）
   ├─ PostgreSQL（DATABASE_URL，pgx 连接池）
   └─ 支付宝开放平台（AI 付 / 网页收款，internal/pay 签名）
 
@@ -51,9 +52,9 @@ Go 后端（backend/，单二进制；Caddy 反代 + TLS）
 ### 3.2 语音链路
 
 - 输入：StepFun ASR（短时凭证由 /api/asr 签发）；Realtime 模式下 server_vad 自动断句。
-- 输出：StepFun TTS（/api/tts 签发）或 Realtime 模型直出音频；echoSuppressor 抑制 AI 外放
+- 输出：Qwen3 TTS（/api/tts PCM 流式代理）；echoSuppressor 抑制 AI 外放
   被自己的 VAD 误判为用户开口（见 [voice-echo-cancellation.md](voice-echo-cancellation.md)）。
-- 降级：未配置 STEPFUN_API_KEY 时自动切 Web Speech 输入 + 文字播报。
+- 降级：未配置 STEPFUN_API_KEY 时输入切 Web Speech；未配置 OPENAI_NEXT_API_KEY 时播报切浏览器 speechSynthesis。
 
 ### 3.3 视觉链路（隐私边界）
 
@@ -77,4 +78,3 @@ tests/privacy.test.ts 静态回归）。
 `pnpm verify` = check:secrets → typecheck → test → build（4096MB 堆保护）→ check:bundle（体积预算 + 产物 0 密钥）。
 另有 `pnpm test:prd`（PRD 一致性行为断言）与 `pnpm test:e2e`（需 Go 后端在 `:3000`）。
 CI（.github/workflows/ci.yml）逐项执行同一组前端门禁；Go 后端另有独立 job。
-

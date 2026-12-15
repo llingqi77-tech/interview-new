@@ -19,10 +19,10 @@ export const BARGE_IN_RETRY_MS = 2_000;
 /** 上一位 Realtime 还在播时，推迟调度，避免两个人叠声 */
 export const AI_PLAYING_RETRY_MS = 800;
 
-export const TURN_DELAY_MIN_MS = 1_200;
-export const TURN_DELAY_SPAN_MS = 1_500;
-export const USER_REPLY_EXTRA_MIN_MS = 800;
-export const USER_REPLY_EXTRA_SPAN_MS = 800;
+export const TURN_DELAY_MIN_MS = 500;
+export const TURN_DELAY_SPAN_MS = 500;
+export const USER_REPLY_EXTRA_MIN_MS = 250;
+export const USER_REPLY_EXTRA_SPAN_MS = 350;
 
 /** 自由讨论冷场后，主持救场的沉默阈值和节流 */
 export const HOST_NUDGE_SILENCE_MS = 20_000;

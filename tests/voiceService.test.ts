@@ -137,7 +137,7 @@ test('TC-14/2.3: 无 mediaDevices（旧设备/受限浏览器）→ 纯文字输
 
 test('TC-10: StepFun 凭证不可用时 init() 降级（Web Speech / 文字）', async () => {
   globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'STEPFUN_NOT_CONFIGURED' }), { status: 503 })) as any;
-  const voice = new VoiceService({ inputMode: 'stepfun-asr', outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ inputMode: 'stepfun-asr', outputMode: 'qwen-tts' });
   const caps = await voice.init();
   // 无 Web Speech → 直接纯文字
   assert.equal(caps.inputMode, 'text');
@@ -147,10 +147,10 @@ test('TC-10: StepFun 凭证不可用时 init() 降级（Web Speech / 文字）',
 test('TC-10: 凭证可用时保持 StepFun 模式', async () => {
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ token: 't', endpoint: 'wss://api.stepfun.com/v1/realtime/audio', model: 'stepaudio-3-tts' }), { status: 200 })) as any;
-  const voice = new VoiceService({ inputMode: 'stepfun-asr', outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ inputMode: 'stepfun-asr', outputMode: 'qwen-tts' });
   const caps = await voice.init();
   assert.equal(caps.inputMode, 'stepfun-asr');
-  assert.equal(caps.outputMode, 'stepfun-tts');
+  assert.equal(caps.outputMode, 'qwen-tts');
 });
 
 // ---------- TC-12：TTS 流式协议 ----------
@@ -173,7 +173,7 @@ test('TC-12/G.1: TTS 代理 SSE 流式（/api/tts：voice/rate/instruction 透�
     return new Response(stream, { status: 200 });
   }) as any;
 
-  const voice = new VoiceService({ outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ outputMode: 'qwen-tts' });
   await voice.speak('我认为应该先做用户调研', {
     voiceId: 'zhengpaiqingnian',
     rate: 1.25,
@@ -207,7 +207,7 @@ test('TC-04: barge-in —— 用户抢话时同步停止播报（≤300ms）', a
     return new Response(stream, { status: 200 });
   }) as any;
 
-  const voice = new VoiceService({ outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ outputMode: 'qwen-tts' });
   const speakPromise = voice.speak('我同意你的思路，补充一点样本量要足够。', { voiceId: 'shenchennanyin', emotion: 'neutral' });
 
   await new Promise((r) => setTimeout(r, 20));
@@ -239,7 +239,7 @@ test('TC-04: barge-in 发生在 TTS 建流阶段 → 迟到的流不得开始播
     return fetchResponse;
   }) as unknown as typeof fetch;
 
-  const voice = new VoiceService({ outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ outputMode: 'qwen-tts' });
   const speakPromise = voice.speak('这句台词应该被抢话取消', { voiceId: 'zhengpaiqingnian' });
   await fetchStarted;
 
@@ -267,7 +267,7 @@ test('TC-04: barge-in 发生在 TTS 建流阶段 → 迟到的流不得开始播
 
 test('TC-12: TTS 失败自动降级文字播报（不阻断群面）', async () => {
   globalThis.fetch = (async () => new Response('{}', { status: 503 })) as any;
-  const voice = new VoiceService({ outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ outputMode: 'qwen-tts' });
   await voice.speak('测试发言', { voiceId: 'stepfun_voice_01' });
   assert.equal(voice.getCapabilities().outputMode, 'text-only');
   // 降级后再次 speak 为 no-op 且不抛错
@@ -367,7 +367,7 @@ test('4.1.6: 无麦克风权限时 ASR 降级', async () => {
 // ---------- dispose ----------
 
 test('dispose 释放资源不抛错', async () => {
-  const voice = new VoiceService({ inputMode: 'stepfun-asr', outputMode: 'stepfun-tts' });
+  const voice = new VoiceService({ inputMode: 'stepfun-asr', outputMode: 'qwen-tts' });
   await voice.startAsr(
     () => {},
     () => {}

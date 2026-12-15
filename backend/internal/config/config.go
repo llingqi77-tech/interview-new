@@ -52,13 +52,15 @@ var Groups = []Group{
 	},
 	{
 		ID:          "voice",
-		Title:       "语音（StepFun）",
-		Description: "TTS / ASR / Realtime 凭证签发与模型选择。未配置时前端自动降级 Web Speech / 纯文字。",
+		Title:       "语音",
+		Description: "ASR / Realtime 使用 StepFun；语音合成使用 OpenAI Next 的 Qwen TTS。密钥仅保存在服务端。",
 		Fields: []Field{
 			{Key: "STEPFUN_API_KEY", Label: "API Key", Secret: true},
 			{Key: "STEPFUN_ASR_MODEL", Label: "识别模型", Placeholder: "stepaudio-2.5-asr"},
-			{Key: "STEPFUN_TTS_MODEL", Label: "合成模型", Placeholder: "stepaudio-2.5-tts"},
 			{Key: "STEPFUN_REALTIME_MODEL", Label: "实时模型", Placeholder: "stepaudio-2.5-realtime"},
+			{Key: "OPENAI_NEXT_API_KEY", Label: "OpenAI Next API Key", Secret: true},
+			{Key: "QWEN_TTS_MODEL", Label: "TTS 模型", Placeholder: "qwen3-tts-flash"},
+			{Key: "QWEN_TTS_VOICE", Label: "TTS 音色", Placeholder: "Cherry"},
 		},
 	},
 	{

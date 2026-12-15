@@ -50,7 +50,7 @@
 
 ## 核心能力
 
-- **全双工实时语音**：StepFun Realtime（server_vad 自动断句、barge-in 抢话）；回声消除防止 AI 外放骗过自己的 VAD（[src/services/echoSuppressor.ts](src/services/echoSuppressor.ts)）。未配置时自动降级 Web Speech → 文字。
+- **全双工实时语音**：StepFun Realtime（server_vad 自动断句、barge-in 抢话）；角色播报使用 Qwen3-TTS-Flash PCM 流式合成；回声消除防止 AI 外放骗过 VAD（[src/services/echoSuppressor.ts](src/services/echoSuppressor.ts)）。未配置语音服务时自动降级 Web Speech → 文字。
 - **发言权调度**：打分公式分配发言 + 打断规则 + 用户保护，事件全量落库（[src/engine/turnTaking.ts](src/engine/turnTaking.ts)）。
 - **摄像头本地分析**：MediaPipe FaceLandmarker 在 Web Worker 内推理，每秒一条聚合特征，**原始视频 0 字节上传**（[src/vision/](src/vision/)）。
 - **数据驱动角色**：12 张角色卡（音色 / 形象 / 策略 / 性格约束），13 个 3D 形象（GLB）+ 音色绑定（[src/data/roleCards.ts](src/data/roleCards.ts)）。
@@ -128,7 +128,8 @@ Vite 只跑前端；`/api/*`（含 WebSocket）由 `VITE_API_PROXY` 指定的 Go
 | 变量 | 用途 | 未配置时行为 |
 |---|---|---|
 | `LLM_PROVIDER` · `DEEPSEEK_API_KEY` · `DEEPSEEK_BASE_URL` · `DEEPSEEK_MODEL` | 文本 LLM（OpenAI 兼容端点，厂商注册表见 [src/data/llmProviders.ts](src/data/llmProviders.ts)） | 题目 / 发言 / 报告不可用，界面提示降级 |
-| `STEPFUN_API_KEY` | ASR / TTS 短时凭证 + Realtime 全双工 | Web Speech 输入 + 文字播报 |
+| `STEPFUN_API_KEY` | ASR + Realtime 全双工 | Web Speech 输入 |
+| `OPENAI_NEXT_API_KEY` | Qwen3 TTS 流式语音合成 | 浏览器 speechSynthesis / 文字播报 |
 | `DATABASE_URL` | PostgreSQL 连接串（Go 后端启动必需；设置页只读展示） | 后端拒绝启动（`os.Exit(1)`） |
 | `SETTINGS_ADMIN_TOKEN` | 设置页 / 管理后台 `/admin` 写保护 | 仅本机 / 内网可写 |
 | `VITE_API_PROXY` | 前端 dev 代理目标（Go 后端） | `http://127.0.0.1:3000` |
@@ -252,4 +253,3 @@ cd backend && go vet ./... && go test ./...   # Go 后端（需 PostgreSQL）
 ## 许可证
 
 [MIT](LICENSE) © 2026 llingqi77-tech
-

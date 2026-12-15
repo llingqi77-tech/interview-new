@@ -21,6 +21,7 @@ import {
   evaluateUserCalledNoResponse,
   registerSpeak,
   registerInterrupt,
+  registerUserDeclinedTurn,
   registerUserMissedTurn,
   INTERRUPT_RULES,
   type TurnTakingState,
@@ -28,7 +29,7 @@ import {
 import { extractKeyPoints } from '../engine/keyPoints.ts';
 import { KeyPointTracker } from '../engine/keyPointTracker.ts';
 import { buildOpeningOrder } from '../engine/openingOrder.ts';
-import { estimateSpeechMs, playbackFallbackMs, userReplyDelayMs } from '../engine/speechRate.ts';
+import { estimateSpeechMs, playbackFallbackMs } from '../engine/speechRate.ts';
 import { generateAIReply, type ReplyParams, type ReplyResult } from '../services/geminiService.ts';
 import { VoiceService } from '../services/voiceService.ts';
 import { RealtimeClient, type RealtimeClientOptions } from '../services/realtimeClient.ts';
@@ -138,6 +139,8 @@ export class SessionController {
   private realtimeGeneration = 0;
   /** realtime AI 语音播放中的角色 */
   private realtimeSpeakingCharId: string | null = null;
+  private userVadStartedAt = 0;
+  private userTranscriptCompletedAt = 0;
   /** panel：用户在个人陈述阶段内的发言时间，用于说完后自动进问答 */
   private openingUserSpeechAt = 0;
   /** 当前发言权窗口归属。只有它结束时才允许清零 speakEndsAt */
@@ -309,6 +312,7 @@ export class SessionController {
    * 400ms 确认窗与 800ms 冷却在 RealtimeClient 侧完成。
    */
   onUserVadStart(): void {
+    this.userVadStartedAt = Date.now();
     const interruptedCharId = this.snap.speakingCharId ?? this.snap.activeCharId;
     const hadScheduled = Boolean(this.scheduled);
     const isBargeIn = Boolean(interruptedCharId) || this.snap.isGenerating || hadScheduled;
@@ -636,6 +640,7 @@ export class SessionController {
       now,
       stageUrgency: stageUrgency(this.phaseRef, now, this.format, this.phaseConfig),
       silenceMs: this.silenceMs(now),
+      ...(this.format === 'lgd' && phase.id === 'FREE_DISCUSSION' ? { userTargetShare: 0.5 } : {}),
     });
     if (this.withinBargeInHold(now) && decision.speakerId !== 'user') {
       this.scheduled = setTimeout(() => this.runScheduledTurn(), BARGE_IN_RETRY_MS);
@@ -663,6 +668,7 @@ export class SessionController {
     const noResp = evaluateUserCalledNoResponse(this.deps.roles, this.turn, now, noRespGraceMs);
     if (noResp.type !== 'interrupt') return false;
     this.turn = registerInterrupt(this.turn, noResp.targetId, noResp.interrupterId);
+    this.turn = registerUserDeclinedTurn(this.turn, now);
     this.pushEvents([interruptEvent(noResp.interrupterId, noResp.targetId, this.elapsedAt(now), noResp.rule)]);
     this.turn = { ...this.turn, userCalledAt: null, userMissedTurns: 0 };
     this.store.set({ awaitingUser: false });
@@ -732,6 +738,11 @@ export class SessionController {
   private async requestReply(card: RoleCard, speakerKind: SpeakerKind): Promise<SpokenReply> {
     const reply = this.deps.generateReply ?? generateAIReply;
     const startedAt = Date.now();
+    if (this.userTranscriptCompletedAt > 0) {
+      console.info('[voice-metrics] user_final_to_llm_start_ms', { ms: startedAt - this.userTranscriptCompletedAt });
+      this.userTranscriptCompletedAt = 0;
+    }
+    let firstTokenAt: number | null = null;
     let streamed = '';
     let seenFirstChunk = false;
     let lastStreamSetAt = 0;
@@ -748,7 +759,7 @@ export class SessionController {
         allKeyPointsDiscussed: this.keyPoints.allDiscussed,
         allKeyPoints: this.keyPoints.points,
         currentKeyPointIndex: this.keyPoints.index,
-        voiceMode: this.isRealtimeVoiceActive() || this.snap.caps?.outputMode === 'stepfun-tts',
+        voiceMode: this.isRealtimeVoiceActive() || this.snap.caps?.outputMode === 'qwen-tts',
         speakerKind,
         phaseRemainingMs: phaseRemainingMs(this.phaseRef, startedAt, this.format, this.phaseConfig),
         sessionId: this.deps.sessionId,
@@ -762,6 +773,10 @@ export class SessionController {
       (chunk) => {
         streamed += chunk;
         const now = Date.now();
+        if (firstTokenAt === null) {
+          firstTokenAt = now;
+          console.info('[voice-metrics] llm_first_token_ms', { ms: now - startedAt, speakerKind });
+        }
         if (!seenFirstChunk || now - lastStreamSetAt >= 120) {
           seenFirstChunk = true;
           lastStreamSetAt = now;
@@ -771,6 +786,12 @@ export class SessionController {
     );
     const content = result.content?.trim();
     if (!content) throw new Error('空回复');
+    console.info('[voice-metrics] llm_reply_complete_ms', {
+      ms: Date.now() - startedAt,
+      first_token_ms: firstTokenAt === null ? null : firstTokenAt - startedAt,
+      speakerKind,
+      chars: content.length,
+    });
     return { result, content, startedAt };
   }
 
@@ -806,15 +827,6 @@ export class SessionController {
   }
 
   private async playAiLine(card: RoleCard, spoken: SpokenReply): Promise<void> {
-    const voicedByMouth = this.router?.speak(card.id, spoken.content, spoken.result.stepfun_tts_instruction) ?? false;
-    if (voicedByMouth) {
-      // 嘴分路与 VoiceService 是两个音频引擎：阶段引导语/提醒仍在 TTS 上时必须先停，
-      // 否则同一主持音色会双声道齐播。
-      this.voice?.bargeIn();
-      this.markRealtimeSpeaking(card.id);
-      this.armPlaybackFallback(card.id, spoken.content);
-      return;
-    }
     await this.playWithFallbackTts(card, spoken);
   }
 
@@ -852,6 +864,7 @@ export class SessionController {
     const trimmed = text.trim();
     if (!trimmed || this.finished || this.disposed) return;
     const sentAt = Date.now();
+    if (source === 'realtime') this.userTranscriptCompletedAt = sentAt;
     this.addMessage(
       buildUserMessage({
         text: trimmed,
@@ -864,7 +877,8 @@ export class SessionController {
     );
     this.noteUserSpoke(trimmed, sentAt, source);
     this.maybeAdvanceKeyPoint(trimmed);
-    this.scheduleNextTurn(userReplyDelayMs(trimmed) + USER_REPLY_EXTRA_MIN_MS + Math.random() * USER_REPLY_EXTRA_SPAN_MS);
+    // Realtime final transcript arrives after the user has finished; don't wait a second time for transcript length.
+    this.scheduleNextTurn(USER_REPLY_EXTRA_MIN_MS + Math.random() * USER_REPLY_EXTRA_SPAN_MS);
   }
 
   private noteUserSpoke(text: string, sentAt: number, source: 'text' | 'realtime'): void {
@@ -910,6 +924,8 @@ export class SessionController {
     const create = this.deps.createRealtimeClient ?? ((opts: RealtimeClientOptions) => RealtimeClient.create(opts));
     return RealtimeVoiceRouter.connect({
       speakers: collectVoiceSpeakers(this.format, this.deps.roles),
+      // AI 角色播报走 Qwen HTTP TTS；保留一条 Realtime 耳会话处理 VAD 与转写。
+      enableMouths: false,
       createClient: create,
       createLanes: this.deps.createVoiceLanes,
       onMouthPlayback: (roleId, speaking) => this.onMouthPlayback(roleId, speaking),
@@ -917,7 +933,14 @@ export class SessionController {
         onVadStart: () => this.onUserVadStart(),
         onVadStop: () => this.onUserVadStop(),
         onUserTranscript: ({ text, isFinal }) => {
-          if (isFinal) this.sendUserSpeech(text);
+          if (isFinal) {
+            console.info('[voice-metrics] asr_final', {
+              path: 'stepfun_realtime',
+              chars: text.length,
+              vad_to_final_ms: this.userVadStartedAt ? Date.now() - this.userVadStartedAt : null,
+            });
+            this.sendUserSpeech(text);
+          }
         },
         onError: (error) => console.error('Realtime 错误:', error.code, error.message),
         onClose: () => this.handleEarClosed(generation),
@@ -939,6 +962,7 @@ export class SessionController {
     router.ear.setMuted(!this.snap.micOn);
     router.start();
     this.store.set({ realtimeStatus: 'active' });
+    console.info('[voice-metrics] realtime_path_active', { input: 'stepfun_realtime', output: 'qwen_tts_http_sse' });
   }
 
   private failRealtime(generation: number, err: unknown): void {
@@ -947,6 +971,7 @@ export class SessionController {
     this.router = null;
     this.realtime = null;
     this.store.set({ realtimeStatus: 'fallback' });
+    console.info('[voice-metrics] realtime_path_fallback', { reason: err instanceof Error ? err.message : String(err) });
   }
 
   private handleEarClosed(generation: number): void {
@@ -992,6 +1017,7 @@ export class SessionController {
   }
 
   private onFallbackTtsChange(speaking: boolean): void {
+    this.router?.setExternalPlayback(speaking);
     if (speaking) {
       if (this.snap.activeCharId) this.store.set({ speakingCharId: this.snap.activeCharId });
       return;

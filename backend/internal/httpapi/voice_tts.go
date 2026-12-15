@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"math"
@@ -13,67 +14,67 @@ import (
 	"interview/backend/internal/stepfun"
 )
 
+const openAINextSpeechEndpoint = "https://api.openai-next.com/v1/audio/speech"
+
 func (s *Server) handleTTSToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
 		return
 	}
-	key := s.stepfunKey()
+	key := strings.TrimSpace(s.getenv("OPENAI_NEXT_API_KEY"))
 	if key == "" {
 		httpx.JSON(w, 503, map[string]any{
-			"error":    "STEPFUN_NOT_CONFIGURED",
-			"message":  "服务端未配置 STEPFUN_API_KEY，语音合成不可用，将降级为文字/浏览器语音",
+			"error":    "QWEN_TTS_NOT_CONFIGURED",
+			"message":  "服务端未配置 OPENAI_NEXT_API_KEY，语音合成不可用，将降级为文字/浏览器语音",
 			"fallback": "webspeech",
 		})
 		return
 	}
-	body := httpx.ReadBodyJSON(r)
-	voiceID, _ := body["voice_id"].(string)
-	extra := map[string]string{}
-	if voiceID != "" {
-		extra["voice_id"] = voiceID
+	voice := strings.TrimSpace(s.getenv("QWEN_TTS_VOICE"))
+	if voice == "" {
+		voice = "Cherry"
 	}
-	issued, err := stepfun.IssueToken(key, "tts", extra)
-	if err != nil {
-		httpx.Err(w, 500, err.Error())
-		return
+	model := strings.TrimSpace(s.getenv("QWEN_TTS_MODEL"))
+	if model == "" {
+		model = "qwen3-tts-flash"
 	}
-	var voice any
-	if voiceID != "" {
-		voice = voiceID
-	}
-	ttsEndpoint, ttsModel := stepfun.TTSTarget(s.getenv)
 	httpx.JSON(w, 200, map[string]any{
-		"token": issued.Token, "expires_in": issued.ExpiresIn, "expires_at": issued.ExpiresAt,
-		"endpoint": ttsEndpoint, "model": ttsModel, "voice_id": voice,
+		"endpoint": openAINextSpeechEndpoint, "model": model, "voice_id": voice,
 	})
 }
 
-// handleTTS /api/tts：文本 → StepFun TTS（PCM 24kHz s16le base64）SSE 透传。
+// handleTTS /api/tts：文本 → OpenAI-compatible Qwen TTS（PCM SSE）代理。
 func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
 		return
 	}
-	key := s.stepfunKey()
+	key := strings.TrimSpace(s.getenv("OPENAI_NEXT_API_KEY"))
 	if key == "" {
 		httpx.JSON(w, 503, map[string]any{
-			"error":    "STEPFUN_NOT_CONFIGURED",
-			"message":  "服务端未配置 STEPFUN_API_KEY，语音合成不可用，将降级为浏览器语音/文字",
+			"error":    "QWEN_TTS_NOT_CONFIGURED",
+			"message":  "服务端未配置 OPENAI_NEXT_API_KEY，语音合成不可用，将降级为浏览器语音/文字",
 			"fallback": "webspeech-tts",
 		})
 		return
 	}
-	ttsEndpoint, ttsModel := stepfun.TTSTarget(s.getenv)
+	ttsEndpoint := openAINextSpeechEndpoint
+	ttsModel := strings.TrimSpace(s.getenv("QWEN_TTS_MODEL"))
+	if ttsModel == "" {
+		ttsModel = "qwen3-tts-flash"
+	}
 	body := httpx.ReadBodyJSON(r)
 	text := strings.TrimSpace(bodyString(body, "text"))
-	voiceID := strings.TrimSpace(bodyString(body, "voice_id"))
-	if text == "" || voiceID == "" {
-		httpx.Err(w, 400, "text 与 voice_id 必填")
+	voiceID := strings.TrimSpace(s.getenv("QWEN_TTS_VOICE"))
+	if voiceID == "" {
+		voiceID = "Cherry"
+	}
+	if text == "" {
+		httpx.Err(w, 400, "text 必填")
 		return
 	}
-	if len([]rune(text)) > 1000 {
-		httpx.Err(w, 400, "text 超过 1000 字上限（"+ttsModel+"）")
+	if len([]rune(text)) > 600 {
+		httpx.Err(w, 400, "text 超过 Qwen3-TTS-Flash 的 600 字上限")
 		return
 	}
 	sessionKey := ""
@@ -90,14 +91,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream := map[string]any{
 		"model": ttsModel, "input": text, "voice": voiceID,
-		"response_format": "pcm", "sample_rate": 24000, "speed": rate, "stream_format": "sse",
-	}
-	if ins := strings.TrimSpace(bodyString(body, "instruction")); ins != "" {
-		r := []rune(ins)
-		if len(r) > 500 {
-			ins = string(r[:500])
-		}
-		upstream["instruction"] = ins
+		"response_format": "pcm", "speed": rate, "stream_format": "sse",
 	}
 	raw, _ := json.Marshal(upstream)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, ttsEndpoint, bytes.NewReader(raw))
@@ -107,6 +101,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Accept", "text/event-stream, audio/pcm, application/octet-stream")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		httpx.JSON(w, 502, map[string]any{"error": "TTS_UPSTREAM_UNREACHABLE", "message": err.Error()})
@@ -122,25 +117,80 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 502, map[string]any{"error": "TTS_UPSTREAM_FAILED", "message": msg})
 		return
 	}
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(contentType, "text/event-stream") &&
+		!strings.Contains(contentType, "audio/pcm") &&
+		!strings.Contains(contentType, "application/octet-stream") {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		httpx.JSON(w, 502, map[string]any{"error": "TTS_UNSUPPORTED_STREAM_FORMAT", "message": "上游没有返回 PCM 音频流（Content-Type: " + contentType + ")"})
+		return
+	}
 	sse := httpx.NewSSEWriter(w)
+	if !strings.Contains(contentType, "text/event-stream") {
+		// OpenAI-compatible stream_format=audio 返回原始分块音频；
+		// 统一封装为本地 SSE delta，前端始终按 PCM16 分片播放。
+		chunk := make([]byte, 32*1024)
+		carry := []byte(nil)
+		for {
+			n, readErr := resp.Body.Read(chunk)
+			if n > 0 {
+				data := append(carry, chunk[:n]...)
+				usable := len(data) &^ 1 // PCM16 每样本两字节，保留跨网络块的半个采样
+				if usable > 0 {
+					sse.Send("delta", map[string]any{"audio": base64.StdEncoding.EncodeToString(data[:usable])})
+				}
+				carry = append(carry[:0], data[usable:]...)
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				sse.Send("error", map[string]any{"message": readErr.Error()})
+				break
+			}
+		}
+		if len(carry) > 0 {
+			sse.Send("error", map[string]any{"message": "上游 PCM 流结束在不完整采样"})
+		}
+		sse.Send("done", map[string]any{})
+		sse.Close()
+		return
+	}
 	err = pipeUpstreamSSE(resp.Body, func(payload string) {
 		var data struct {
 			Type    string `json:"type"`
 			Audio   string `json:"audio"`
+			Delta   string `json:"delta"`
+			Output  struct {
+				Audio struct {
+					Data string `json:"data"`
+				} `json:"audio"`
+			} `json:"output"`
 			Message string `json:"message"`
+			Error   struct {
+				Message string `json:"message"`
+			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(payload), &data) != nil {
 			return
 		}
-		switch data.Type {
-		case "speech.audio.delta":
-			if data.Audio != "" {
-				sse.Send("delta", map[string]any{"audio": data.Audio})
-			}
-		case "speech.audio.done":
+		audio := data.Audio
+		if audio == "" {
+			audio = data.Delta
+		}
+		if audio == "" {
+			audio = data.Output.Audio.Data
+		}
+		switch {
+		case audio != "":
+			sse.Send("delta", map[string]any{"audio": audio})
+		case data.Type == "speech.audio.done" || data.Type == "done" || data.Type == "audio.done":
 			sse.Send("done", map[string]any{})
-		case "speech.audio.error":
+		case data.Type == "speech.audio.error" || data.Type == "error":
 			msg := data.Message
+			if msg == "" {
+				msg = data.Error.Message
+			}
 			if msg == "" {
 				msg = "TTS 上游错误"
 			}

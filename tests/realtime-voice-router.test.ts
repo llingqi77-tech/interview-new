@@ -230,7 +230,7 @@ test('结构化单面：2 与 3 位面试官都合法，自动分配人数正确
   assert.deepEqual(validatePanelSelection(three, 2), []);
 });
 
-test('会话接线：AI 台词进对应嘴会话，转写仍归属 ai:<roleId>；嘴失败则不占 Realtime', async () => {
+test('会话接线：AI 台词走 Qwen TTS，Realtime 仅保留耳会话；消息仍归属 ai:<roleId>', async () => {
   const spoken: { channel?: string; voice?: string; text: string }[] = [];
   const mouths: string[] = [];
   const makeClient = (opts: RealtimeClientOptions) => {
@@ -279,14 +279,10 @@ test('会话接线：AI 台词进对应嘴会话，转写仍归属 ai:<roleId>�
   const c = new SessionController(deps());
   await c.initRealtime();
   assert.equal(c.store.getSnapshot().realtimeStatus, 'active');
-  assert.ok(mouths.includes('elegantgentle-female'), '无领导讨论应为主持单开音色');
-  assert.equal(new Set(mouths).size, 4, '3 位候选人 + 主持，四把不同的声音');
+  assert.equal(mouths.length, 0, 'AI 播报改用 HTTP TTS，不应预热 Realtime 嘴会话');
   c.forcePhaseForTest({ format: 'lgd' as const, phaseIndex: 2, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
   await c.triggerAITurn(roles[0], { speakerKind: 'candidate', force: true });
-  assert.equal(spoken.length, 1);
-  assert.equal(spoken[0].channel, 'mouth');
-  assert.equal(spoken[0].voice, 'qingchunshaonv');
-  assert.ok(spoken[0].text.includes('对齐'));
+  assert.equal(spoken.length, 0, 'AI 台词不得发送给 Realtime 嘴会话');
   const msg = c.store.getSnapshot().messages[0];
   assert.equal(msg.speaker, 'ai:ib_analyst');
   assert.equal(msg.senderId, 'ib_analyst');
@@ -305,14 +301,12 @@ test('会话接线：AI 台词进对应嘴会话，转写仍归属 ai:<roleId>�
     })
   );
   await panel.initRealtime();
-  assert.equal(panelMouths.length, 2);
-  assert.ok(!panelMouths.includes('elegantgentle-female'), '结构化单面不加入主持音色');
+  assert.equal(panelMouths.length, 0, 'Panel 角色播报同样使用 Qwen HTTP TTS');
   panel.dispose();
 
   const down = new SessionController(
     deps({
       createRealtimeClient: async (opts) => {
-        if (opts.channel === 'mouth') throw new Error('mouth unavailable');
         return makeClient(opts);
       },
     })
@@ -322,7 +316,7 @@ test('会话接线：AI 台词进对应嘴会话，转写仍归属 ai:<roleId>�
   down.forcePhaseForTest({ format: 'lgd' as const, phaseIndex: 2, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
   const before = spoken.length;
   await down.triggerAITurn(roles[1], { speakerKind: 'candidate', force: true });
-  assert.equal(spoken.length, before, '嘴会话失败时不应再走 Realtime 播报');
+  assert.equal(spoken.length, before, '角色播报不应使用 Realtime 嘴会话');
   assert.equal(down.store.getSnapshot().messages.at(-1)?.speaker, 'ai:strategy_consultant');
   down.dispose();
 });

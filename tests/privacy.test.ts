@@ -118,7 +118,7 @@ test('C9: 前端 0 key——客户端代码无任何密钥字面量或 key 读�
 
 test('C9: 服务端 key 仅经配置快照读取（backend/）', () => {
   const cfg = read('backend/internal/config/config.go');
-  assert.ok(/DEEPSEEK_API_KEY/.test(cfg) && /STEPFUN_API_KEY/.test(cfg), '配置白名单缺少 key');
+  assert.ok(/DEEPSEEK_API_KEY/.test(cfg) && /STEPFUN_API_KEY/.test(cfg) && /OPENAI_NEXT_API_KEY/.test(cfg), '配置白名单缺少 key');
   const llm = read('backend/internal/llm/client.go');
   assert.ok(/DEEPSEEK_API_KEY/.test(llm));
   assert.ok(!/sk-[A-Za-z0-9]{20,}/.test(llm), 'LLM 客户端含硬编码 key');

@@ -24,6 +24,7 @@ export interface VoiceSpeaker {
 
 export interface RealtimeVoiceRouterOptions {
   speakers: VoiceSpeaker[];
+  enableMouths?: boolean;
   createClient: (opts: RealtimeClientOptions) => Promise<RealtimeClient>;
   /** 测试注入：替换嘴会话分路池。缺省 VoiceLanePool.create。 */
   createLanes?: (opts: VoiceLanePoolOptions) => Promise<VoiceLanePool>;
@@ -41,6 +42,7 @@ export class RealtimeVoiceRouter {
   private activeRoleId: string | null = null;
   /** speak() 已提交、首包音频尚未到达时也视为在播，避免调度器立刻叠下一位 */
   private armed = false;
+  private externalPlayback = false;
   private disposed = false;
 
   private constructor(ear: RealtimeClient, opts: RealtimeVoiceRouterOptions) {
@@ -84,7 +86,7 @@ export class RealtimeVoiceRouter {
     if (typeof ear.setLocalBargeHandler === 'function') {
       ear.setLocalBargeHandler(() => router.stopAll());
     }
-    await router.openMouths();
+    if (opts.enableMouths !== false) await router.openMouths();
     return router;
   }
 
@@ -129,7 +131,11 @@ export class RealtimeVoiceRouter {
 
   /** 只有真实音频在播（不含 armed/pending），供回声抑制做声学参考 */
   isMouthAudible(): boolean {
-    return this.pool?.isPlaying() ?? false;
+    return this.externalPlayback || (this.pool?.isPlaying() ?? false);
+  }
+
+  setExternalPlayback(speaking: boolean): void {
+    this.externalPlayback = speaking;
   }
 
   /**
@@ -153,6 +159,7 @@ export class RealtimeVoiceRouter {
     if (this.disposed) return;
     this.disposed = true;
     this.armed = false;
+    this.externalPlayback = false;
     this.ear.dispose();
     this.pool?.dispose();
     this.pool = null;
