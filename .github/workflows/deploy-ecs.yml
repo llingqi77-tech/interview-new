@@ -1,6 +1,6 @@
 name: Deploy to ECS
 
-# 全自动发布：push main → 构建镜像 → 推仓库 → SSH 到 ECS 拉新镜像 → 健康检查 → 失败自动回滚
+# 全自动发布：main 的 CI 通过 → 构建镜像 → 推仓库 → SSH 到 ECS 拉新镜像 → 健康检查 → 失败自动回滚
 #
 # 需要配置的 GitHub Secrets：
 #   SSH_HOST          ECS 公网 IP 或域名
@@ -15,7 +15,9 @@ name: Deploy to ECS
 #   PUBLIC_URL        线上地址，用于发布后从外部验证（可选）
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -26,9 +28,11 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
   packages: write
 
 env:
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
   # ECS 在大陆同地域时用 ACR 的 VPC 端点拉取（不走公网）；未设置时与 REGISTRY 相同
   PULL_REGISTRY: ${{ vars.PULL_REGISTRY || vars.REGISTRY || 'ghcr.io' }}
@@ -36,6 +40,9 @@ env:
 
 jobs:
   build:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     name: 构建并推送镜像
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -46,6 +53,16 @@ jobs:
       deploy_enabled: ${{ steps.gate.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      # 自动及手动发布均要求该提交的 CI 成功，失败提交不得发布。
+      - name: 验证提交已通过 CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=${DEPLOY_SHA}&event=push&per_page=100" \
+            --jq '.workflow_runs | any(.conclusion == "success")' | grep -qx true
 
       # 没配齐部署凭据时只构建镜像、跳过部署 —— 否则每次 push main 都会挂一个红叉
       - name: 检查部署凭据
@@ -68,7 +85,7 @@ jobs:
           # GHCR 只接受全小写仓库名
           repo=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "image=${REGISTRY}/${repo}" >> "$GITHUB_OUTPUT"
-          echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "tag=${DEPLOY_SHA::12}" >> "$GITHUB_OUTPUT"
           # 推送走 REGISTRY（公网），ECS 拉取走 PULL_REGISTRY（可指向 ACR VPC 端点）
           echo "image_pull=${PULL_REGISTRY}/${repo}" >> "$GITHUB_OUTPUT"
 
@@ -102,7 +119,7 @@ jobs:
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
             ${{ steps.meta.outputs.image }}:latest
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ env.DEPLOY_SHA }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -119,6 +136,8 @@ jobs:
       url: ${{ vars.PUBLIC_URL }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
 
       - name: 准备 SSH
         run: |
@@ -165,7 +184,7 @@ jobs:
           cat /tmp/interview-image.tar.gz | ssh ecs "gunzip -c | docker load"
       - name: 执行部署（含健康检查与回滚）
         run: |
-          ssh ecs "$APP_DIR/deploy.sh ${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }} ${{ github.sha }}"
+          ssh ecs "$APP_DIR/deploy.sh ${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }} ${{ env.DEPLOY_SHA }}"
 
       - name: 外部验证
         if: vars.PUBLIC_URL != ''

@@ -485,6 +485,7 @@ export class SessionController {
     const now = Date.now();
     if (this.advancePhaseClock(now)) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (phase.id === 'OPENING') return;
     if (phase.id === 'INTRO' || phase.id === 'SELF_INTRO') {
       this.tickOpening(now);
       return;

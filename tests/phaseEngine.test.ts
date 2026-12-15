@@ -199,3 +199,22 @@ test('阶段切换引导语 key 映射', () => {
   assert.equal(transitionKey('panel', 'QA', 'COUNTER_ASK'), 'qa->counter');
   assert.equal(transitionKey('panel', 'COUNTER_ASK', 'FINISHED'), 'counter->end');
 });
+
+
+test('默认时长完整走完4人介绍、2分钟审题、10分钟讨论、5分钟总结', () => {
+  const cfg = { openingOrder: ['user', 'c1', 'c2', 'c3'] };
+  let state = advanceOpening(initPhaseEngine(0), 0, 'lgd', cfg, 0).state;
+  for (let i = 0; i < 4; i++) {
+    assert.equal(currentOpeningSpeaker(state, cfg), cfg.openingOrder[i]);
+    assert.equal(tickPhase(state, i * 60000 + 59999, 'lgd', cfg, 0).changed, false);
+    state = tickPhase(state, (i + 1) * 60000, 'lgd', cfg, 0).state;
+  }
+  assert.equal(currentPhase(state).id, 'READING');
+  assert.equal(tickPhase(state, 359999, 'lgd', cfg, 0).changed, false);
+  state = tickPhase(state, 360000, 'lgd', cfg, 0).state;
+  assert.equal(currentPhase(state).id, 'FREE_DISCUSSION');
+  state = tickPhase(state, 960000, 'lgd', cfg, 0).state;
+  assert.equal(currentPhase(state).id, 'SUMMARY');
+  assert.equal(tickPhase(state, 1259999, 'lgd', cfg, 0).state.finished, false);
+  assert.equal(tickPhase(state, 1260000, 'lgd', cfg, 0).state.finished, true);
+});

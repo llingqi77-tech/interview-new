@@ -21,6 +21,8 @@ export interface RoomPhaseView {
   label: string;
   index: number;
   total: number;
+  startedAt: number;
+  durationMs: number;
   remainingMs: number;
   progress: number;
   description: string;

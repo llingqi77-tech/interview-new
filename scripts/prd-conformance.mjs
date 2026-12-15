@@ -132,3 +132,6 @@ if (failed.length) {
 } else {
   console.log('\nALL PRD CHECKS PASS');
 }
+
+// 让流程验收真正成为 CI 门禁，失败时向调用者返回非零状态。
+process.exitCode = failed.length ? 1 : 0;
