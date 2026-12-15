@@ -70,3 +70,7 @@ jobs:
       - name: 验证服务器配置已写入
         run: |
           ssh ecs "cd $APP_DIR && grep -oE '^(OPENAI_NEXT_API_KEY|QWEN_TTS_MODEL|QWEN_TTS_VOICE)=' app.env"
+
+      - name: 服务器本机验证 TTS 流式合成
+        run: |
+          ssh ecs "cd $APP_DIR && docker compose --env-file deploy.env exec -T app curl -sS -N --max-time 30 -X POST http://127.0.0.1:3000/api/tts -H 'Content-Type: application/json' -d '{\"text\":\"你好，语音合成流式测试。\"}' | head -c 800"
