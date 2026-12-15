@@ -50,7 +50,7 @@ export const checks = [
       need(m, 'buildRoomView');
       const view = m.buildRoomView({
         format: 'lgd',
-        phaseState: { format: 'lgd', phaseIndex: 2, phaseStartedAt: 0, openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false },
+        phaseState: { format: 'lgd', phaseIndex: 3, phaseStartedAt: 0, openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false },
         now: 300000,
         topic: '题目',
         keyPoints: ['要点A'],
@@ -67,7 +67,7 @@ export const checks = [
         textInputOpen: false,
       });
       assert.equal(view.phase.label, '自由讨论');
-      assert.equal(view.phase.total, 4);
+      assert.equal(view.phase.total, 5);
       assert.ok(view.phase.remainingMs > 0);
       assert.equal(view.speakingRight.kind, 'waiting');
       assert.equal(view.trajectory.total, 0);

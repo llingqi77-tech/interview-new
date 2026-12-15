@@ -299,15 +299,15 @@ func (s *Store) SaveOrderResult(ctx context.Context, outTradeNo string, result a
 	})
 }
 
-// NewOutTradeNo 商户订单号：GM + UTC 时间戳 + 8 位随机（≤64 字符）。
+// NewOutTradeNo 商户订单号：GM + UTC 时间戳 + 128 位随机（≤64 字符）。
 func NewOutTradeNo(prefix string) string {
 	if prefix == "" {
 		prefix = "GM"
 	}
 	now := time.Now().UTC()
 	stamp := now.Format("20060102150405")
-	buf := make([]byte, 5)
+	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
-	random := strings.ToUpper(hex.EncodeToString(buf))[:8]
+	random := strings.ToUpper(hex.EncodeToString(buf))
 	return prefix + stamp + random
 }

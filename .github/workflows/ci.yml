@@ -1,7 +1,7 @@
 name: CI
 
 # 门禁流水线：只校验，不发布。发布走 deploy-ecs.yml（ECS + Go 单二进制）。
-# 若切换到"CI 通过才发布"的模式 B，改名为 deploy-ecs.yml 的触发条件即可。
+# deploy-ecs.yml 只在 main 上此工作流成功后发布对应提交。
 
 on:
   push:
@@ -52,6 +52,9 @@ jobs:
 
       - name: 单元测试
         run: pnpm run test
+
+      - name: 产品流程验收
+        run: pnpm run test:prd
 
       - name: 生产构建（Vite）
         run: pnpm run build

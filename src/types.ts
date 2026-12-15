@@ -117,8 +117,16 @@ export interface AvatarModelEntry {
 /** 群面阵型：lgd = 1 主持 + 3 AI 候选人 + 用户；panel = 2 或 3 位面试官 + 用户（结构化单面，默认 3） */
 export type InterviewFormat = 'lgd' | 'panel';
 
-/** 阶段 id（群面四阶段 + 单面三阶段） */
-export type PhaseId = 'READING' | 'INTRO' | 'FREE_DISCUSSION' | 'SUMMARY' | 'SELF_INTRO' | 'QA' | 'COUNTER_ASK';
+/** 阶段 id（群面五阶段 + 单面三阶段） */
+export type PhaseId =
+  | 'OPENING'
+  | 'INTRO'
+  | 'READING'
+  | 'FREE_DISCUSSION'
+  | 'SUMMARY'
+  | 'SELF_INTRO'
+  | 'QA'
+  | 'COUNTER_ASK';
 
 export interface PhaseDef {
   id: PhaseId;
@@ -134,6 +142,8 @@ export interface PhaseDef {
   description: string;
   /** 阶段序号（1 起） */
   order: number;
+  /** 免倒计时阶段：不由倒计时推进，由外部（如主持人播报结束）显式推进 */
+  manualAdvance?: boolean;
 }
 
 /** 发言权调度事件（events 表，PRD 4.1.4 / D.3） */

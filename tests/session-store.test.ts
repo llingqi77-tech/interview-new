@@ -1,3 +1,4 @@
+import { VoiceService } from '../src/services/voiceService.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionController, type SessionDeps } from '../src/session/sessionController.ts';
@@ -48,7 +49,7 @@ function makeDeps(overrides: Partial<SessionDeps> = {}): SessionDeps {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const FREE_DISCUSSION = { format: 'lgd' as const, phaseIndex: 2, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false };
+const FREE_DISCUSSION = { format: 'lgd' as const, phaseIndex: 3, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false };
 
 test('store：set 合并补丁并通知订阅者（双订阅 = 双模式共用同一实例）', () => {
   const store = createSessionStore(makeInitialSnapshot(1000));
@@ -96,8 +97,7 @@ test('动作 → 快照：pushEvents 聚合、setUserSpeaking 写入', () => {
 test('AI 发言（注入 LLM）：落消息归属 ai:<cardId>/llm，speak_grant 事件登记', async () => {
   const c = new SessionController(makeDeps());
   c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
-  c.scheduleNextTurn(10);
-  await sleep(250);
+  await c.triggerAITurn(cards[0]);
   const snap = c.store.getSnapshot();
   assert.equal(snap.messages.length, 1);
   assert.equal(snap.messages[0].senderId, cards.some((k) => k.id === snap.messages[0].senderId) ? snap.messages[0].senderId : 'unexpected');
@@ -171,13 +171,14 @@ test('Realtime 接线：建链成功 → active；最终转写落 user/realtime 
   assert.equal(c2.store.getSnapshot().realtimeStatus, 'fallback');
   c2.dispose();
 });
-test('倒计时驱动：READING(覆盖 300ms) → OPENING 自动切换并产生 stage_change 事件', async () => {
+test('倒计时驱动：审题结束后进入自由讨论', async () => {
   const c = new SessionController(makeDeps({ phaseDurationsMs: { READING: 300 } }));
+  c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseIndex: 2, phaseStartedAt: Date.now() });
   c.init();
   await sleep(1200);
   const snap = c.store.getSnapshot();
-  assert.equal(snap.phase.phaseIndex, 1, '应进入 OPENING');
-  assert.ok(snap.events.some((e) => e.event_type === 'stage_change' && e.target === 'INTRO'));
+  assert.equal(snap.phase.phaseIndex, 3, '应进入自由讨论');
+  assert.ok(snap.events.some((e) => e.event_type === 'stage_change' && e.target === 'FREE_DISCUSSION'));
   // OPENING 第一位陈述者已被触发（AI 开始生成或用户被点名）
   assert.ok(snap.isGenerating || snap.awaitingUser || snap.messages.length > 0);
   c.dispose();
@@ -192,4 +193,61 @@ test('finishSession：幂等且回吐 messages/events/sessionStartAt', async () 
   assert.ok(finished);
   assert.equal(finished!.m, 1);
   c.dispose();
+});
+
+
+test('自由讨论开局优先邀请真人，不强制 AI 抢首轮', async () => {
+  const c = new SessionController(makeDeps());
+  try {
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
+    c.scheduleNextTurn(0);
+    await sleep(80);
+    assert.equal(c.store.getSnapshot().awaitingUser, true);
+    assert.equal(c.store.getSnapshot().messages.length, 0);
+  } finally { c.dispose(); }
+});
+
+
+test('主持开场结束后才启动真人自我介绍计时，开场调用幂等', async () => {
+  const c = new SessionController(makeDeps());
+  try {
+    c.announceOpening();
+    assert.equal(c.store.getSnapshot().phase.phaseIndex, 0);
+    c.announceOpening();
+    assert.equal(c.store.getSnapshot().messages.length, 1);
+    await sleep(10);
+    const snap = c.store.getSnapshot();
+
+    assert.equal(snap.phase.phaseIndex, 1);
+    assert.equal(snap.phase.phaseStartedAt, snap.phase.openingStartedAt);
+    assert.ok(snap.phase.phaseStartedAt >= snap.messages[0].timestamp);
+    assert.match(snap.messages[1].content, /先由你开始/);
+  } finally { c.dispose(); }
+});
+
+
+test('主持 TTS 未结束时停留开场，结束后才给真人完整60秒', async (t) => {
+  let finishSpeech!: () => void;
+  let calls = 0;
+  t.mock.method(VoiceService.prototype, 'speak', () => {
+    if (++calls === 1) return new Promise<void>((resolve) => { finishSpeech = resolve; });
+    return Promise.resolve();
+  });
+  const c = new SessionController(makeDeps({
+    createRealtimeClient: async () => { throw new Error('offline test'); },
+  }));
+  try {
+    c.init();
+    c.announceOpening();
+    await sleep(300);
+    assert.equal(c.store.getSnapshot().phase.phaseIndex, 0);
+    assert.equal(c.store.getSnapshot().messages.length, 1);
+    const endedAt = Date.now();
+    finishSpeech();
+    await sleep(10);
+    const state = c.store.getSnapshot().phase;
+    assert.equal(state.phaseIndex, 1);
+    assert.equal(state.openingIndex, 0);
+    assert.ok(state.openingStartedAt >= endedAt);
+  } finally { c.dispose(); }
 });

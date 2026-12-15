@@ -146,7 +146,6 @@ const RoomStage: React.FC<RoomStageProps> = ({
       onToggleTextInput: () => setTextInputOpen((v) => !v),
       onEnd: () => void controller.finishSession(),
       onViewTopic: () => setTopicOpen(true),
-      onSkipAiIntro: () => controller.skipAiIntro(),
       onSkipReading: () => controller.skipReading(),
     }),
     [controller, handleVoiceInput]
@@ -178,7 +177,6 @@ const RoomStage: React.FC<RoomStageProps> = ({
         muted: !snapshot.micOn,
         cameraOn: snapshot.cameraOn,
         textInputOpen,
-        canSkipAiIntro: format === 'lgd' && snapshot.phase.phaseIndex === 1,
       }),
     [
       format,

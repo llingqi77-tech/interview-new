@@ -4,6 +4,7 @@ import type { SpeakingRight } from '../engine/speakingRight';
 import type { TrajectoryState } from '../engine/trajectory';
 import { INPUT_MODE_HINTS, INPUT_MODE_LABELS, type InputMode } from '../engine/inputMode';
 import { formatCountdown } from '../engine/phaseEngine';
+import type { RoomOpeningView } from '../engine/roomView';
 import { phaseClock, useRoomNow } from './roomClock';
 
 /**
@@ -20,9 +21,15 @@ export interface RoomPhaseView {
   label: string;
   index: number;
   total: number;
+  startedAt: number;
+  durationMs: number;
   remainingMs: number;
   progress: number;
   description: string;
+  /** 免倒计时阶段（如开场语）：不显示倒计时/进度条 */
+  manualAdvance?: boolean;
+  /** 自我介绍阶段：按人推进的发言者信息 */
+  opening?: RoomOpeningView | null;
 }
 
 export interface InterviewRoomProps {
@@ -46,7 +53,7 @@ export interface InterviewRoomProps {
   speakingId?: string | null;
   /** 真人是否已说完自我介绍（显示「跳过 AI 自我介绍」） */
   canSkipAiIntro?: boolean;
-  /** 手动关闭审题，直接进入自我介绍 */
+  /** 手动关闭审题，直接进入自由讨论 */
   onSkipReading: () => void;
   /** 正在录音（按键说话） */
   listening?: boolean;
@@ -187,6 +194,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
     onSend, onBargeIn, onVoiceInput, onTyping, onToggleMute, onToggleCamera, onToggleTextInput, onEnd, onViewTopic, onSkipAiIntro,
     onSkipReading,
   } = props;
+  const opening = phase.opening ?? null;
   const [draft, setDraft] = React.useState('');
   const [mobilePanelOpen, setMobilePanelOpen] = React.useState(false);
   /** 发言高亮：优先用显式 speakingId，否则按发言权提示里的名字反查 */
@@ -221,7 +229,16 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
               第 {phase.index + 1}/{phase.total} 阶段
             </span>
           </div>
-          <PhaseProgressBar startedAt={phase.startedAt} durationMs={phase.durationMs} />
+          {phase.manualAdvance ? (
+            <span className="inline-block mt-1 text-xs text-muted">主持人播报结束后自动进入下一阶段</span>
+          ) : opening ? (
+            <span className="inline-block mt-1 text-xs text-muted" data-testid="opening-progress">
+              第 {opening.turnIndex}/{opening.turnTotal} 位 ·{' '}
+              {opening.allDone ? '已全部讲完' : `${opening.speakerName ?? '—'} 发言中`}
+            </span>
+          ) : (
+            <PhaseProgressBar startedAt={phase.startedAt} durationMs={phase.durationMs} />
+          )}
         </div>
         <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
           <button
@@ -239,7 +256,18 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
           >
             题目/角色
           </button>
-          <CountdownRing startedAt={phase.startedAt} durationMs={phase.durationMs} label={phase.label} />
+          {phase.manualAdvance ? (
+            <span className="shrink-0 glass-chip text-xs px-2 py-1 whitespace-nowrap text-muted">开场中…</span>
+          ) : opening && !opening.allDone ? (
+            // 自我介绍：环形倒计时属于「当前这位发言人」的 1 分钟，而不是整段 4 分钟
+            <CountdownRing
+              startedAt={opening.turnStartedAt}
+              durationMs={opening.turnDurationMs}
+              label={opening.isUser ? '我的 1 分钟' : opening.speakerName ?? '1 分钟'}
+            />
+          ) : (
+            <CountdownRing startedAt={phase.startedAt} durationMs={phase.durationMs} label={phase.label} />
+          )}
           <button
             type="button"
             onClick={onEnd}
@@ -302,14 +330,14 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
             <div className="reading-card">
               <div className="reading-top"><span>审题</span><ReadingCountdown startedAt={phase.startedAt} durationMs={phase.durationMs} /></div>
               <h2>本场讨论题目</h2><p className="reading-question">{topic}</p>
-              <p className="reading-note">请先阅读题目，倒计时结束后自动进入自我介绍；也可手动关闭审题。</p>
+              <p className="reading-note">请先阅读题目，倒计时结束后自动进入自由讨论；也可手动关闭审题。</p>
               <button
                 type="button"
                 className="glass-btn-primary reading-close mt-4 px-4 py-2 text-sm"
                 onClick={onSkipReading}
                 data-testid="reading-close"
               >
-                关闭审题，进入自我介绍
+                关闭审题，进入自由讨论
               </button>
             </div>
           </section>
@@ -464,10 +492,10 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
           <div className="glass-panel p-3">
             <div className="text-xs font-semibold text-ink mb-1">阶段说明</div>
             <p className="text-xs text-muted leading-relaxed">{phase.description}</p>
-            {canSkipAiIntro && onSkipAiIntro && (
-              <button type="button" onClick={onSkipAiIntro} className="glass-btn-ghost text-xs px-2 py-1 mt-2 w-full">
-                跳过 AI 候选人自我介绍
-              </button>
+            {opening && (
+              <p className="text-xs text-muted leading-relaxed mt-2" data-testid="opening-note">
+                每人 1 分钟，全部讲完即自动进入审题，不必等满整段时长。
+              </p>
             )}
           </div>
         </aside>

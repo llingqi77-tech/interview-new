@@ -94,20 +94,20 @@ export const checks = [
     },
   },
   {
-    id: 'S10', area, title: 'LGD 题目来自预设题库，四类各至少 3 题',
+    id: 'S10', area, title: 'LGD 题目来自预设题库，四类各 1 题',
     async run() {
       const m = await load('src/data/topicBank.ts');
       need(m, 'TOPIC_BANK', 'pickTopic');
       for (const type of ['business_case', 'open_debate', 'resource_scramble', 'priority_rank']) {
         assert.ok(Array.isArray(m.TOPIC_BANK[type]), `题库缺少 ${type}`);
-        assert.ok(m.TOPIC_BANK[type].length >= 3, `${type} 题目不足 3 条`);
+        assert.equal(m.TOPIC_BANK[type].length, 1, `${type} 应固定为 1 条`);
         const t = m.pickTopic(type, 3);
         assert.ok(t.title && t.prompt, `${type} 题目结构不完整`);
       }
     },
   },
   {
-    id: 'S11', area, title: 'LGD 题目来自精选题库（审题阶段揭示），AI 流式出题通道保留',
+    id: 'S11', area, title: 'LGD 题目固定来自预设题库（审题阶段揭示）',
     async run() {
       const bank = await load('src/data/topicBank.ts');
       need(bank, 'pickTopic', 'topicCount', 'TOPIC_BANK');

@@ -95,7 +95,7 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
 
   const topicLabel = LGD_TOPIC_TYPES.find((t) => t.id === topicType)?.label ?? '商业案例';
   const formatLabel = format === 'lgd' ? '无领导小组讨论' : '结构化单面';
-  const durationLabel = format === 'lgd' ? '约 23 分钟' : '约 12 分钟';
+  const durationLabel = format === 'lgd' ? '约 21 分钟' : '约 12 分钟';
 
   return (
     <div className="setup-page">
@@ -134,6 +134,7 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
                 <label key={t.id} className="topic-radio"><input type="radio" name="topic-type" value={t.id} checked={topicType === t.id} onChange={() => setTopicType(t.id)} /><span>{t.label}</span></label>
               ))}
             </div>
+            <p className="text-xs text-muted mt-2">题库已固定为 4 道预设题目，按题型抽取，暂不由 AI 生成。</p>
           </fieldset>
           <section className="setup-section">
             <h2>群面伙伴</h2>
@@ -194,10 +195,11 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
             <h2>流程</h2>
             {format === 'lgd' ? (
               <ol>
-                <li>审题 30 秒</li>
+                <li>面试官开场语</li>
                 <li>自我介绍 4 分钟</li>
-                <li>自由讨论 15 分钟</li>
-                <li>总结陈词 3 分钟</li>
+                <li>审题 2 分钟</li>
+                <li>自由讨论 10 分钟</li>
+                <li>总结陈词 5 分钟</li>
               </ol>
             ) : (
               <ol>

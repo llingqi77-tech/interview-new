@@ -529,3 +529,13 @@ func TestOrderResultRoundTrip(t *testing.T) {
 }
 
 func ptrF(v float64) *float64 { return &v }
+
+// 秒级时间戳之后保留至少 128 位随机值，避免高并发订单生日碰撞。
+func TestNewOutTradeNoEntropy(t *testing.T) {
+	for _, prefix := range []string{"GM", ""} {
+		id := NewOutTradeNo(prefix)
+		if len(id) != 48 || !strings.HasPrefix(id, "GM") {
+			t.Fatalf("订单号应含14位时间戳与32位十六进制随机值: %q", id)
+		}
+	}
+}

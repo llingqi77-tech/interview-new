@@ -31,7 +31,7 @@
 
 两种模式（[src/engine/phaseEngine.ts](src/engine/phaseEngine.ts)）：
 
-- **无领导小组讨论（LGD）**：1 位主持面试官 + 3 位 AI 候选人 + 你。审题 30s（可手动关闭）→ 自我介绍每人 1min（共 4min）→ 自由讨论 15min（最后 3min 收尾提示）→ 总结陈词 3min。
+- **无领导小组讨论（LGD）**：1 位主持面试官 + 3 位 AI 候选人 + 你。主持人开场 → 自我介绍每人 1min（共 4min）→ 审题 2min（可手动关闭）→ 自由讨论 10min（最后 3min 收尾提示）→ 总结陈词 5min。
 - **结构化单面（Panel）**：2 或 3 位面试官 + 你。自我介绍 1min → 面试官问答 8–10min → 反问 2min；题目在自我介绍后按目标岗位即时生成（STAR 结构化）。
 
 <div align="center">

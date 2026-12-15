@@ -3,6 +3,7 @@ import { USER_INFO } from '../data/userInfo.ts';
 import {
   tickPhase,
   advancePhaseByKeyword,
+  advanceOpening,
   skipAiIntro,
   skipReading as skipReadingPhase,
   currentPhase,
@@ -397,10 +398,25 @@ export class SessionController {
     const first = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     this.stageEnterAnnounced.add(first.id);
     this.lastAnnouncedPhase = first.id;
-    this.announceStage('OPEN', first.id);
+    const spoken = this.announceStage('OPEN', first.id);
+    // 开场语阶段不设倒计时：主持人说完开场语即进入自我介绍
+    if (this.format === 'lgd' && first.id === 'OPENING') {
+      void Promise.resolve(spoken).then(() => this.advanceFromOpening());
+    }
   }
 
-  /** 手动关闭审题：立即进入自我介绍，不再等 30 秒倒计时 */
+  /** 开场语播报结束：OPENING → INTRO */
+  private advanceFromOpening(): void {
+    if (this.format !== 'lgd' || this.finished || this.disposed) return;
+    const res = advanceOpening(this.phaseRef, Date.now(), this.format, this.phaseConfig, this.sessionStartAt);
+    if (!res.changed) return;
+    this.phaseRef = res.state;
+    this.store.set({ phase: res.state });
+    this.pushEvents(res.events);
+    this.onStageEnter(currentPhase(this.phaseRef, this.format, this.phaseConfig).id);
+  }
+
+  /** 手动关闭审题：立即进入自由讨论，不再等 2 分钟倒计时 */
   skipReading(): void {
     if (this.format !== 'lgd' || this.finished || this.disposed) return;
     const res = skipReadingPhase(this.phaseRef, Date.now(), this.format, this.phaseConfig, this.sessionStartAt);
@@ -462,6 +478,7 @@ export class SessionController {
     const now = Date.now();
     if (this.advancePhaseClock(now)) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (phase.id === 'OPENING') return;
     if (phase.id === 'INTRO' || phase.id === 'SELF_INTRO') {
       this.tickOpening(now);
       return;
@@ -484,10 +501,7 @@ export class SessionController {
     if (res.events.some((e) => e.event_type === 'wrap_up')) {
       this.announceStage('FREE_DISCUSSION', 'SUMMARY', false, 'free->wrap');
     }
-    // 阶段结束前 1 分钟：主持面试官给一句时间提醒（PRD 4.）
-    if (res.events.some((e) => e.event_type === 'time_warning')) {
-      this.announceTimeWarning();
-    }
+    // 阶段结束前提醒按已确认设计关闭。
     if (res.state.finished) {
       void this.finishSession();
       return true;
@@ -529,8 +543,13 @@ export class SessionController {
    * 阶段切换播报（PRD 4.）：固定引导语 TTS + 字幕气泡 + 倒计时提示音。
    * 由主持面试官（群面）/ 主面试官（单面）说出，不重复长篇说明。
    */
-  private announceStage(from: PhaseId | 'OPEN', to: PhaseId | 'FINISHED', short = false, explicitKey?: string): void {
-    if (this.disposed) return;
+  private announceStage(
+    from: PhaseId | 'OPEN',
+    to: PhaseId | 'FINISHED',
+    short = false,
+    explicitKey?: string
+  ): Promise<void> | undefined {
+    if (this.disposed) return undefined;
     const key = explicitKey ?? transitionKey(this.format, from, to);
     const speaker = this.format === 'panel' ? this.deps.roles[0] : HOST_CARD;
     const speakerName = speaker?.name ?? (this.format === 'panel' ? '主面试官' : '主持面试官');
@@ -553,55 +572,23 @@ export class SessionController {
         metadata: { reason: 'announce', beep: true, phaseLabel: msg.content.slice(0, 12), script: key },
       },
     ]);
-    // 提示音：阶段开始 + 结束前 1 分钟 + 到点
+    // 提示音：阶段开始 + 结束前 1 分钟 + 到点（免倒计时阶段不播报提示音）
     const def = currentPhase(this.phaseRef, this.format, this.phaseConfig);
-    const beep = this.deps.playBeep ?? playBeep;
-    for (const cue of beepCuesFor({ durationMs: def.durationMs })) {
-      if (cue.kind === 'start') beep('start');
+    if (!def.manualAdvance) {
+      const beep = this.deps.playBeep ?? playBeep;
+      for (const cue of beepCuesFor({ durationMs: def.durationMs })) {
+        if (cue.kind === 'start') beep('start');
+      }
     }
     if (speaker) {
-      void this.voice?.speak(msg.content, {
+      return this.voice?.speak(msg.content, {
         voiceId: speaker.voice.voice_id,
         rate: speaker.voice.rate,
         emotion: 'neutral',
         instruction: '沉稳清晰，主持人语气',
       });
     }
-  }
-
-  /** 阶段结束前 1 分钟的时间提醒（一句话，不打断流程） */
-  private announceTimeWarning(): void {
-    if (this.disposed) return;
-    const def = currentPhase(this.phaseRef, this.format, this.phaseConfig);
-    const speaker = this.format === 'panel' ? this.deps.roles[0] : HOST_CARD;
-    const speakerName = speaker?.name ?? '面试官';
-    const content = `还有 1 分钟，${def.label}环节即将结束。`;
-    const atMs = this.elapsedAt(Date.now());
-    this.store.set({
-      messages: [
-        ...this.snap.messages,
-        {
-          id: `warn-${atMs}`,
-          senderId: speaker?.id ?? 'host',
-          senderName: speakerName,
-          content,
-          timestamp: Date.now(),
-          type: 'system',
-          startMs: atMs,
-          endMs: atMs + 3000,
-          source: 'llm',
-          emotion: 'neutral',
-        },
-      ],
-    });
-    if (speaker) {
-      void this.voice?.speak(content, {
-        voiceId: speaker.voice.voice_id,
-        rate: speaker.voice.rate,
-        emotion: 'neutral',
-        instruction: '沉稳提醒',
-      });
-    }
+    return undefined;
   }
 
   private onStageEnter(phaseId: PhaseId): void {
