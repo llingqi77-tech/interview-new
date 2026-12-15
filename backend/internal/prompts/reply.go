@@ -13,7 +13,10 @@ import (
 func BuildReplyPrompt(p types.ReplyPayload) string {
 	recent := historyTail(p.History, 10)
 	first := len(p.History) == 0 || (len(p.History) == 1 && p.History[0].SenderID == p.Card.ID)
-	lastIsUser := len(recent) > 0 && recent[len(recent)-1].SenderID == "user"
+	lastIsUser := false
+	if li := lastNonHostIndex(recent); li >= 0 {
+		lastIsUser = recent[li].SenderID == "user"
+	}
 	opening := strings.Contains(p.Phase, `开局框架`)
 	displayRole := cardDisplayRole(p.Card)
 	persona := PersonaDescription(p.Card)
@@ -94,7 +97,7 @@ func BuildReplyPrompt(p types.ReplyPayload) string {
     - **【阶段原则检查】在生成回复前，请确认你的发言完全符合当前阶段（%s）的要求，这是强制要求，必须严格遵守。
   `, base, dialogue(recent, `（目前还没有讨论内容）`), logicHint, contextHint, phaseHint,
 		comprehensiveHint, userHint, guidanceHint, styleHint, remainingHint, voiceHint,
-		p.Phase, speakerDirective, citeDirective, considerDirective, analysisDirective, userName, p.Phase)
+		p.Phase, speakerDirective, citeDirective, considerDirective, analysisDirective, userName, p.Phase) + collaborationHint(p)
 }
 
 func replyLogicHint(first, early bool) string {
@@ -143,17 +146,22 @@ func specificUserResponseHint(content string, isPath bool) string {
 }
 
 func replyContextHint(recent []types.HistoryItem, cardID string, opening, lastIsUser bool) string {
-	if len(recent) == 0 {
+	// 主持人只做流程播报、不参与业务讨论，跳过它来定位「上一个发言者」。
+	lastIdx := lastNonHostIndex(recent)
+	if lastIdx < 0 {
 		return ""
 	}
-	last := recent[len(recent)-1]
+	last := recent[lastIdx]
+	lastIsUser = last.SenderID == "user"
 	var secondLast *types.HistoryItem
 	secondMention, secondConsideration := "", ""
-	if len(recent) >= 2 {
-		secondLast = &recent[len(recent)-2]
-		if secondLast.SenderName != "" {
-			secondMention = fmt.Sprintf(`倒数第二个发言者是%s，他说了："%s"。`, secondLast.SenderName, secondLast.Content)
-			secondConsideration = `同时要考虑` + secondLast.SenderName + `的观点，综合回应`
+	if lastIdx >= 1 {
+		if prev := lastNonHost(recent[:lastIdx]); prev != nil {
+			secondLast = prev
+			if secondLast.SenderName != "" {
+				secondMention = fmt.Sprintf(`倒数第二个发言者是%s，他说了："%s"。`, secondLast.SenderName, secondLast.Content)
+				secondConsideration = `同时要考虑` + secondLast.SenderName + `的观点，综合回应`
+			}
 		}
 	}
 

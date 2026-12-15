@@ -51,6 +51,76 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const FREE_DISCUSSION = { format: 'lgd' as const, phaseIndex: 3, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false };
 
+test('真人在讨论中自荐后，总结环节首先交给真人', async () => {
+  let replies = 0;
+  const c = new SessionController(makeDeps({ generateReply: async () => {
+    replies += 1;
+    return { content: '我补充一点', emotion: 'neutral', target: null, stepfun_tts_instruction: null };
+  } }));
+  try {
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
+    c.sendUserSpeech('我负责最后的汇报');
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseIndex: 4, phaseStartedAt: Date.now() });
+    c.scheduleNextTurn(0);
+    await sleep(40);
+    assert.equal(c.store.getSnapshot().awaitingUser, true);
+    assert.equal(replies, 0);
+  } finally {
+    c.dispose();
+  }
+});
+
+test('真人自荐汇报后未接话，AI接替并获得汇报身份', async () => {
+  const requests: Array<{ id: string; reporter?: string }> = [];
+  const c = new SessionController(makeDeps({ generateReply: async (params) => {
+    requests.push({ id: params.card.id, reporter: params.summarySpeakerId });
+    return { content: '我来汇报小组结论', emotion: 'neutral', target: null, stepfun_tts_instruction: null };
+  } }));
+  try {
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
+    c.sendUserSpeech('我负责最后的汇报');
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseIndex: 4, phaseStartedAt: Date.now() });
+    c.scheduleNextTurn(0);
+    await sleep(40);
+    assert.equal(c.store.getSnapshot().awaitingUser, true);
+
+    const internal = c as unknown as {
+      turn: { userCalledAt: number | null };
+      takeOverSilentUser: (now: number) => boolean;
+    };
+    internal.turn.userCalledAt = Date.now() - 5_100;
+    assert.equal(internal.takeOverSilentUser(Date.now()), true);
+    await sleep(40);
+    assert.deepEqual(requests[0], { id: cards[0].id, reporter: cards[0].id });
+  } finally {
+    c.dispose();
+  }
+});
+
+test('AI自荐的汇报人获得总结首回合，真人发言期间等待', async () => {
+  const requests: Array<{ id: string; reporter?: string }> = [];
+  const c = new SessionController(makeDeps({ generateReply: async (params) => {
+    requests.push({ id: params.card.id, reporter: params.summarySpeakerId });
+    return { content: requests.length === 1 ? '我来汇报' : '下面汇报小组结论', emotion: 'neutral', target: null, stepfun_tts_instruction: null };
+  } }));
+  try {
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
+    await c.triggerAITurn(cards[1], { force: true });
+    assert.equal(c.store.getSnapshot().phase.phaseIndex, 3, '自荐不提前结束自由讨论');
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseIndex: 4, phaseStartedAt: Date.now() });
+    c.setUserSpeaking(true);
+    c.scheduleNextTurn(0);
+    await sleep(40);
+    assert.equal(requests.length, 1, '真人开口时AI等待');
+    c.setUserSpeaking(false);
+    c.scheduleNextTurn(0);
+    await sleep(40);
+    assert.deepEqual(requests[1], { id: cards[1].id, reporter: cards[1].id });
+  } finally {
+    c.dispose();
+  }
+});
+
 test('store：set 合并补丁并通知订阅者（双订阅 = 双模式共用同一实例）', () => {
   const store = createSessionStore(makeInitialSnapshot(1000));
   let aHits = 0;
@@ -99,10 +169,11 @@ test('AI 发言（注入 LLM）：落消息归属 ai:<cardId>/llm，speak_grant 
   c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
   await c.triggerAITurn(cards[0]);
   const snap = c.store.getSnapshot();
-  assert.equal(snap.messages.length, 1);
-  assert.equal(snap.messages[0].senderId, cards.some((k) => k.id === snap.messages[0].senderId) ? snap.messages[0].senderId : 'unexpected');
-  assert.match(snap.messages[0].speaker ?? '', /^ai:/);
-  assert.equal(snap.messages[0].source, 'llm');
+  const ai = snap.messages.find((m) => m.senderId !== 'user');
+  assert.ok(ai, '调度器未安排 AI 发言');
+  assert.equal(ai.senderId, cards.some((k) => k.id === ai.senderId) ? ai.senderId : 'unexpected');
+  assert.match(ai.speaker ?? '', /^ai:/);
+  assert.equal(ai.source, 'llm');
   assert.ok(snap.events.some((e) => e.event_type === 'speak_grant'));
   c.dispose();
 });

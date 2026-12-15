@@ -20,6 +20,8 @@ export interface ReplyRequestInput {
   company?: string;
   selfIntro?: string;
   panelDuty?: 'lead' | 'support' | null;
+  summarySpeakerId?: string;
+  summarySpeakerName?: string;
 }
 
 export function buildReplyParams(input: ReplyRequestInput): ReplyParams {
@@ -41,5 +43,7 @@ export function buildReplyParams(input: ReplyRequestInput): ReplyParams {
     company: input.company,
     selfIntro: input.selfIntro,
     panelDuty: input.panelDuty ?? null,
+    summarySpeakerId: input.summarySpeakerId,
+    summarySpeakerName: input.summarySpeakerName,
   };
 }

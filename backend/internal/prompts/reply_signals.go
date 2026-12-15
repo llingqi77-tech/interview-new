@@ -18,6 +18,28 @@ func cardDisplayRole(card types.RoleCard) string {
 	return "DETAIL"
 }
 
+// hostSenderID 是群面主持面试官的角色 ID：只做流程播报、不参与业务讨论，
+// 因此在「回应上一个发言者」「是否已有人分配时间」等判断里都要跳过它。
+const hostSenderID = `interviewer_host`
+
+// lastNonHostIndex 返回最近一条非主持人发言的下标；全是主持人时返回 -1。
+func lastNonHostIndex(history []types.HistoryItem) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].SenderID != hostSenderID {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastNonHost(history []types.HistoryItem) *types.HistoryItem {
+	i := lastNonHostIndex(history)
+	if i < 0 {
+		return nil
+	}
+	return &history[i]
+}
+
 func containsAny(s string, words ...string) bool {
 	for _, w := range words {
 		if strings.Contains(s, w) {
@@ -103,6 +125,36 @@ func extractKeyPoints(topic string) []string {
 		}
 	}
 	return nil
+}
+
+// countSubQuestions 统计题目中「请小组…」引导语之后列出的任务小问数量（编号 1、2、3…），
+// 用于开局阶段让候选人主动按小问切分讨论时间。找不到清晰的小问清单时返回 0，调用方兜底。
+func countSubQuestions(topic string) int {
+	leadIn := -1
+	for _, marker := range []string{`请小组`, `请你们`} {
+		if i := strings.LastIndex(topic, marker); i > leadIn {
+			leadIn = i
+		}
+	}
+	if leadIn < 0 {
+		return 0
+	}
+	section := topic[leadIn:]
+	colon := strings.IndexAny(section, `：:`)
+	if colon < 0 {
+		return 0
+	}
+	section = section[colon+1:]
+	if i := strings.Index(section, "\n\n"); i >= 0 {
+		section = section[:i]
+	}
+	count := 0
+	for _, m := range numberedKeyPoint.FindAllStringSubmatch(section, -1) {
+		if strings.TrimFunc(m[1], jsSpace) != "" {
+			count++
+		}
+	}
+	return count
 }
 
 func pointAt(points []string, index float64) (string, bool) {

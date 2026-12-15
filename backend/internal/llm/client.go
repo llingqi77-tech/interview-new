@@ -18,6 +18,8 @@ import (
 const (
 	DefaultBaseURL = "https://api.deepseek.com/v1"
 	DefaultModel   = "deepseek-chat"
+	// defaultCallTimeout 是单次 LLM 调用的默认上限（可用 DEEPSEEK_TIMEOUT_MS[_<ACTION>] 覆盖）。
+	defaultCallTimeout = 180 * time.Second
 )
 
 // Client 通过 getenv 读配置快照（热路径，零磁盘）。
@@ -84,6 +86,36 @@ func (c *Client) maxTokens() int {
 	return 8192
 }
 
+// MaxTokensFor 按 action 解析 max_tokens（DEEPSEEK_MAX_TOKENS_<ACTION> 优先）。
+// 报告分析只输出一段 JSON，不需要 8192 的预算；压低能显著缩短生成时间。
+func (c *Client) MaxTokensFor(action string) int {
+	if action != "" {
+		if v := c.env("DEEPSEEK_MAX_TOKENS_" + strings.ToUpper(action)); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return c.maxTokens()
+}
+
+// TimeoutFor 按 action 解析单次调用超时（DEEPSEEK_TIMEOUT_MS_<ACTION> 优先）。
+func (c *Client) TimeoutFor(action string) time.Duration {
+	if action != "" {
+		if v := c.env("DEEPSEEK_TIMEOUT_MS_" + strings.ToUpper(action)); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return time.Duration(n) * time.Millisecond
+			}
+		}
+	}
+	if v := c.env("DEEPSEEK_TIMEOUT_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Millisecond
+		}
+	}
+	return defaultCallTimeout
+}
+
 func (c *Client) reasoning() string {
 	v := c.env("DEEPSEEK_REASONING")
 	if v == "low" || v == "medium" || v == "high" {
@@ -97,7 +129,7 @@ func (c *Client) requestBody(prompt string, temperature float64, action string, 
 		"model":       c.ModelFor(action),
 		"messages":    []map[string]any{{"role": "user", "content": prompt}},
 		"temperature": c.temperature(temperature),
-		"max_tokens":  c.maxTokens(),
+		"max_tokens":  c.MaxTokensFor(action),
 	}
 	if stream {
 		body["stream"] = true
@@ -137,7 +169,7 @@ func (c *Client) post(ctx context.Context, body map[string]any) (*http.Response,
 
 // Call 非流式调用；剥掉内联推理块后返回正文。
 func (c *Client) Call(ctx context.Context, prompt string, temperature float64, action string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, c.TimeoutFor(action))
 	defer cancel()
 	resp, err := c.post(ctx, c.requestBody(prompt, temperature, action, false))
 	if err != nil {
@@ -173,6 +205,8 @@ func (c *Client) Call(ctx context.Context, prompt string, temperature float64, a
 
 // CallStream 流式调用，逐段回调（已过 think 过滤）；返回累计全文。
 func (c *Client) CallStream(ctx context.Context, prompt string, temperature float64, onDelta func(string), action string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.TimeoutFor(action))
+	defer cancel()
 	resp, err := c.post(ctx, c.requestBody(prompt, temperature, action, true))
 	if err != nil {
 		return "", err

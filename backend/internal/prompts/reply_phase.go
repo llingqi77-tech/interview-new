@@ -2,6 +2,7 @@ package prompts
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -15,7 +16,7 @@ func replyPhaseHint(p types.ReplyPayload, recent []types.HistoryItem, topicPoint
 	}
 	switch {
 	case opening:
-		return replyOpeningHint(recent)
+		return replyOpeningHint(p.Topic, p.History)
 	case strings.Contains(p.Phase, `深入讨论`):
 		return fmt.Sprintf(`
 【阶段要求：深入讨论与方案贡献 - 必须严格遵守】
@@ -49,15 +50,32 @@ func replyEvaluationHint(recent []types.HistoryItem) string {
 	return ""
 }
 
-func replyOpeningHint(recent []types.HistoryItem) string {
+func replyOpeningHint(topic string, recent []types.HistoryItem) string {
 	hasTimeAllocation := slices.ContainsFunc(recent, func(m types.HistoryItem) bool {
-		return containsAny(m.Content, `分钟`, `时间`, `分配`) && containsAny(m.Content, `讨论`, `分析`, `阅读`, `汇报`)
+		if m.SenderID == hostSenderID {
+			return false
+		}
+		return strings.Contains(m.Content, `时间分配`) ||
+			(containsAny(m.Content, `分钟`) && containsAny(m.Content, `小问`, `每个`, `留`, `收尾`, `讨论`, `分析`, `阅读`, `汇报`))
 	})
-	timeAllocationHint := `
-【可选】如果还没有人提出时间分配，你可以提出时间分配方案。但这不是必须的，你也可以直接提出分析框架和观点。`
+	timeAllocationHint := ""
 	if hasTimeAllocation {
 		timeAllocationHint = `
-【重要】前面已经有人提出了时间分配方案，你不需要再提出时间分配。你应该直接提出分析框架和观点，或者对已有的框架进行补充和细化。`
+【重要】前面已经有人提出了时间分配方案，你不需要再重复分配时间。你应该直接提出自己的分析框架和观点，或者对已有的框架进行补充、细化。`
+	} else if subQ := countSubQuestions(topic); subQ > 1 {
+		perQ := int(math.Floor(9.0 / float64(subQ)))
+		if perQ < 1 {
+			perQ = 1
+		}
+		timeAllocationHint = fmt.Sprintf(`
+【关键：主动把控时间分配】现在还没人分配时间，你要主动跳出来把控讨论节奏：
+- 先数清题目共有 %d 个小问（编号 1、2、3…）。
+- 把约 10 分钟的自由讨论按小问切分：每个小问约 %d 分钟，留 1 分钟左右收尾确认一致结论。
+- 说明讨论顺序：按小问 1 → %d 依次进行。
+- 说完时间分配后，直接进入第 1 个小问，发表你自己的观点。`, subQ, perQ, subQ)
+	} else {
+		timeAllocationHint = `
+【关键：主动把控时间分配】现在还没人分配时间，你要主动跳出来把控讨论节奏：先数清题目有几个小问，把约 10 分钟按小问切分（留 1 分钟收尾确认结论），说明讨论顺序，然后直接进入第 1 个小问发表观点。`
 	}
 	topicOrderHint := ""
 	if slices.ContainsFunc(recent, func(m types.HistoryItem) bool {
@@ -120,13 +138,14 @@ func replyKeyPointHint(p types.ReplyPayload, points []string) string {
 		if 10-p.KeyPointDiscussionCount <= 0 {
 			if next := index + 1; next < float64(len(points)) {
 				return fmt.Sprintf(`
-【核心要点讨论状态】当前要点"%[1]s"的讨论次数已达上限（10次）。你需要引导大家进入下一个要点"%[2]s"的讨论。可以说"关于%[1]s我们已经讨论得差不多了，接下来我们讨论%[2]s"或类似的话。`, current, pointLabel(points, next))
+【核心要点讨论状态】当前要点"%[1]s"的讨论次数已达上限（10次）。你要先推动大家就"%[1]s"形成一个一致结论（少数服从多数、或多数被少数说服都行），用一句话把结论定下来，然后引导大家进入下一个要点"%[2]s"的讨论。可以说"关于%[1]s，我们的结论是……，接下来我们讨论%[2]s"或类似的话。`, current, pointLabel(points, next))
 			}
 			return fmt.Sprintf(`
-【核心要点讨论状态】当前要点"%s"的讨论次数已达上限（10次）。这是最后一个要点，讨论完后可以引导大家进行总结。`, current)
+【核心要点讨论状态】当前要点"%s"的讨论次数已达上限（10次）。这是最后一个要点，你要先推动大家就"%s"形成一个一致结论，再引导大家进行总结。`, current, current)
 		}
 		return fmt.Sprintf(`
-【核心要点讨论状态】当前正在讨论要点"%s"（已讨论%s次，最多10次）。请继续针对这个要点提出观点和建议。`, current, jsNumber(p.KeyPointDiscussionCount))
+【核心要点讨论状态】当前正在讨论要点"%s"（已讨论%s次，最多10次）。请继续针对这个要点提出观点和建议。
+- 如果大家在这个要点上有分歧，主动推动收敛：先摆出双方理由，再给出你的判断，推动形成一致结论，不要无限发散。`, current, jsNumber(p.KeyPointDiscussionCount))
 	}
 	if index < float64(len(points)) {
 		return fmt.Sprintf(`
@@ -142,13 +161,14 @@ func replySummaryHint(p types.ReplyPayload, recent []types.HistoryItem, points [
 	// The other TS volunteering phrases all contain “我来”. SummaryGuided in
 	// the payload is not read by the TS builder; only the history is checked.
 	hasVolunteered := p.SummaryVolunteered || slices.ContainsFunc(recent, func(m types.HistoryItem) bool {
-		return strings.Contains(m.Content, `我来`)
+		return containsAny(m.Content, `我来汇报`, `我来总结`, `我负责汇报`, `由我汇报`)
 	})
 	if structured && !hasSummaryGuidance {
 		if p.AllKeyPointsDiscussed || len(points) == 0 {
 			return `
 【阶段要求：引导与总结陈词 - 必须严格遵守】
 - **你是枢纽型角色**，在所有问题都讨论完后，主动引导大家进行总结
+- **先锁定一致结论**：引导总结前，先用一句话把已达成的一致结论概括出来，再邀请大家确认或补充
 - 可以说"我们讨论得差不多了，现在需要有人来总结一下我们的讨论内容，谁愿意来汇报？"或类似的话
 - **对观点进行整合**，把深入讨论阶段讨论的内容梳理清楚，确保不遗漏重要细节
 - 你的发言必须符合引导与总结陈词阶段的特点`
@@ -167,7 +187,7 @@ func replySummaryHint(p types.ReplyPayload, recent []types.HistoryItem, points [
 		return `
 【阶段要求：引导与总结陈词 - 必须严格遵守】
 - **已经有人引导总结**，但还没有人自荐汇报
-- 你可以自荐进行汇报，说"我来总结一下"或"我来汇报"等
+- **主动争取汇报**：如果还没人自荐，你要主动跳出来承担汇报角色，说"我来总结一下"或"我来汇报"等
 - **如果自荐，你需要对前述整体的讨论内容进行总结**，并用有条理的方式呈现和表述出来
 - **对观点进行整合**，把深入讨论阶段讨论的内容梳理清楚，确保不遗漏重要细节
 - 如果是汇报者，要清晰有逻辑地汇报出来，用有条理的方式呈现讨论结果

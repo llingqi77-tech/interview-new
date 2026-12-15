@@ -198,6 +198,8 @@ type ReplyPayload struct {
 	Phase                   string        `json:"phase"`
 	SummaryGuided           bool          `json:"summaryGuided,omitempty"`
 	SummaryVolunteered      bool          `json:"summaryVolunteered,omitempty"`
+	SummarySpeakerID        string        `json:"summarySpeakerId,omitempty"`
+	SummarySpeakerName      string        `json:"summarySpeakerName,omitempty"`
 	CurrentKeyPoint         *string       `json:"currentKeyPoint,omitempty"`
 	KeyPointDiscussionCount float64       `json:"keyPointDiscussionCount,omitempty"`
 	AllKeyPointsDiscussed   bool          `json:"allKeyPointsDiscussed,omitempty"`

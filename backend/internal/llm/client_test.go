@@ -325,6 +325,39 @@ func TestMaxTokensFallback(t *testing.T) {
 	}
 }
 
+// 回归：analyze 只输出一段 JSON，max_tokens 与超时都应能按 action 单独调，
+// 否则报告要么被推理链吃满预算、要么被 180s 的通用超时拖住。
+func TestActionScopedMaxTokensAndTimeout(t *testing.T) {
+	env := map[string]string{
+		"DEEPSEEK_MAX_TOKENS":         "8192",
+		"DEEPSEEK_MAX_TOKENS_ANALYZE": "1024",
+		"DEEPSEEK_TIMEOUT_MS":         "180000",
+		"DEEPSEEK_TIMEOUT_MS_ANALYZE": "45000",
+	}
+	c := NewClient(func(k string) string { return env[k] })
+	if got := c.MaxTokensFor("analyze"); got != 1024 {
+		t.Fatalf("analyze 应走覆盖值，实际 %d", got)
+	}
+	if got := c.MaxTokensFor("reply"); got != 8192 {
+		t.Fatalf("reply 应走基础值，实际 %d", got)
+	}
+	if got := c.TimeoutFor("analyze"); got.Milliseconds() != 45000 {
+		t.Fatalf("analyze 超时应走覆盖值，实际 %v", got)
+	}
+	if got := c.TimeoutFor("reply"); got.Milliseconds() != 180000 {
+		t.Fatalf("reply 超时应走基础值，实际 %v", got)
+	}
+
+	// 无配置时回落到内置默认值。
+	c = NewClient(func(string) string { return "" })
+	if got := c.MaxTokensFor("analyze"); got != 8192 {
+		t.Fatalf("无配置应回默认 8192，实际 %d", got)
+	}
+	if got := c.TimeoutFor("analyze"); got != defaultCallTimeout {
+		t.Fatalf("无配置应回默认超时，实际 %v", got)
+	}
+}
+
 // 回归：DEEPSEEK_REASONING 只认 low/medium/high，其它值必须忽略
 // （写错一个字母不该把 reasoning_effort 发给不支持它的端点）。
 func TestReasoningWhitelist(t *testing.T) {

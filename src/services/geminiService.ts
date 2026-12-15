@@ -25,6 +25,8 @@ export interface ReplyParams {
   phase: string;
   summaryGuided?: boolean;
   summaryVolunteered?: boolean;
+  summarySpeakerId?: string;
+  summarySpeakerName?: string;
   currentKeyPoint?: string | null;
   keyPointDiscussionCount?: number;
   allKeyPointsDiscussed?: boolean;
@@ -89,6 +91,8 @@ export async function generateAIReply(
     phase: params.phase,
     summaryGuided: params.summaryGuided,
     summaryVolunteered: params.summaryVolunteered,
+    summarySpeakerId: params.summarySpeakerId,
+    summarySpeakerName: params.summarySpeakerName,
     currentKeyPoint: params.currentKeyPoint ?? null,
     keyPointDiscussionCount: params.keyPointDiscussionCount ?? 0,
     allKeyPointsDiscussed: params.allKeyPointsDiscussed,
@@ -146,11 +150,15 @@ export async function generateAIReply(
   return data;
 }
 
+/** 报告生成单独给长超时：LLM 语义分析是整场最重的一次调用，25s 会大量误杀 */
+const REPORT_TIMEOUT_MS = 90_000;
+
 /** 报告 v1.5（规则引擎 + LLM 语义分，经 /api/llm analyze action） */
 export async function generateInterviewReport(params: {
   format?: InterviewFormat;
   topic: string;
   jobTitle: string;
+  company?: string;
   messages: Message[];
   events: import('../types').GameEvent[];
   sessionStartAt: number;
@@ -165,6 +173,7 @@ export async function generateInterviewReport(params: {
       format: params.format ?? 'lgd',
       topic: params.topic,
       jobTitle: params.jobTitle,
+      company: params.company,
       messages: params.messages,
       events: params.events,
       sessionStartAt: params.sessionStartAt,
@@ -173,7 +182,7 @@ export async function generateInterviewReport(params: {
       session_id: params.sessionId ?? null,
     },
     session_id: params.sessionId ?? null,
-  });
+  }, REPORT_TIMEOUT_MS);
   if (!ok || !data) {
     throw new Error(error ?? '报告生成失败');
   }

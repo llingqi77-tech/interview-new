@@ -15,11 +15,13 @@ const SUMMARY_PATTERNS = [
   /我申请(做|来)?总结/,
   /总结(的)?部分(我|由我)来/,
   /那我来(总结|汇报)/,
+  /我(?:来)?(?:负责|承担)(?:最后的|最终的|这个)?(?:总结|汇报)/,
 ];
 
 export function detectSummaryIntent(text: string): boolean {
   if (!text) return false;
   const t = text.replace(/\s+/g, '');
+  if (/(?:不|别|不要)(?:让)?我.{0,5}(?:总结|汇报)|我.{0,4}(?:不|没法|不能|不想|不适合).{0,4}(?:总结|汇报)|我来(?:总结|汇报)不了/.test(t)) return false;
   return SUMMARY_PATTERNS.some((re) => re.test(t));
 }
 
