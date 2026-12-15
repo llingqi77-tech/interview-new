@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"interview/backend/internal/data"
+	"interview/backend/internal/engine"
 	"interview/backend/internal/httpx"
 	"interview/backend/internal/llm"
 	"interview/backend/internal/prompts"
@@ -20,6 +22,7 @@ const (
 	TopicTemperature     = 0.7
 	ReplyTemperature     = 0.8
 	FeedbackTemperature  = 0.3
+	analyzeTemperature   = 0.3
 	EmptyReplyFallback   = "时间紧迫，我们必须尽快达成共识。"
 	TopicFailureFallback = "题目生成失败，请手动输入。"
 )
@@ -27,9 +30,35 @@ const (
 // Service 持有 LLM 客户端（配置快照热读）。
 type Service struct {
 	LLM *llm.Client
+
+	// semanticCache 缓存面后语义分：key = 完整 prompt，value = *engine.SemanticScores。
+	// 同一场面试重试 / 回放时不再重复调用 LLM。
+	semanticMu    sync.Mutex
+	semanticCache map[string]*engine.SemanticScores
 }
 
-func NewService(c *llm.Client) *Service { return &Service{LLM: c} }
+func NewService(c *llm.Client) *Service {
+	return &Service{LLM: c, semanticCache: make(map[string]*engine.SemanticScores)}
+}
+
+// semanticCacheLimit 是语义分缓存上限（超过后整体清空，避免无界增长）。
+const semanticCacheLimit = 256
+
+func (s *Service) cachedSemantic(key string) (*engine.SemanticScores, bool) {
+	s.semanticMu.Lock()
+	defer s.semanticMu.Unlock()
+	v, ok := s.semanticCache[key]
+	return v, ok
+}
+
+func (s *Service) storeSemantic(key string, v *engine.SemanticScores) {
+	s.semanticMu.Lock()
+	defer s.semanticMu.Unlock()
+	if s.semanticCache == nil || len(s.semanticCache) >= semanticCacheLimit {
+		s.semanticCache = make(map[string]*engine.SemanticScores)
+	}
+	s.semanticCache[key] = v
+}
 
 // ---- payload 工具 ----
 

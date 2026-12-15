@@ -14,7 +14,7 @@ const role = (id, name) => ({
 
 const fixture = () => ({
   format: 'lgd',
-  phase: { id: 'FREE_DISCUSSION', label: '自由讨论', index: 2, total: 4, startedAt: Date.now() - 7 * 60 * 1000, durationMs: 15 * 60 * 1000, remainingMs: 8 * 60 * 1000, progress: 0.47, description: '围绕题目要点深入讨论，最后 3 分钟收尾' },
+  phase: { id: 'FREE_DISCUSSION', label: '自由讨论', index: 3, total: 5, startedAt: Date.now() - 2 * 60 * 1000, durationMs: 10 * 60 * 1000, remainingMs: 8 * 60 * 1000, progress: 0.2, description: '围绕题目要点深入讨论，最后 3 分钟收尾' },
   topic: '某公司要在三个城市中选一个开新仓，请给出方案',
   keyPoints: ['成本', '时效', '风险'],
   messages: [
@@ -223,7 +223,7 @@ export const checks = [
       const p = await load('src/engine/phaseEngine.ts');
       need(p, 'tickPhase');
       const cfg = { durationsMs: { READING: 1000 } };
-      const s0 = p.initPhaseEngine(0, 'lgd', cfg);
+      const s0 = { ...p.initPhaseEngine(0, 'lgd', cfg), phaseIndex: 2, phaseStartedAt: 0 };
       const r = p.tickPhase(s0, 1500, 'lgd', cfg, 0);
       assert.ok(r.changed, '到点未切换');
       const ev = r.events.find((e) => e.event_type === 'stage_change');

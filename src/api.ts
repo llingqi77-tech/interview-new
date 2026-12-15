@@ -5,6 +5,9 @@ const API_BASE = '/api';
 /** 持久化接口超时：数据库不可达时不能把用户卡在设备检测页 */
 const API_TIMEOUT_MS = 8000;
 
+/** 面后分析超时：LLM 语义分析是长任务，不能用 8s 的持久化超时 */
+const ANALYZE_TIMEOUT_MS = 90_000;
+
 /**
  * 持久化客户端（PRD 4.1.4 / 4.1.9 / E.1-E.2）
  * 数据库不可达时各接口返回 5xx/503，调用方按「本地模式」降级，不阻断模拟。
@@ -221,7 +224,7 @@ export async function saveReport(params: {
 // 触发服务端面后分析（/api/sessions/{id}/analyze）
 export async function triggerAnalyze(sessionId: number): Promise<import('./types').InterviewReport | null> {
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/sessions/${sessionId}/analyze`, { method: 'POST' });
+    const res = await fetchWithTimeout(`${API_BASE}/sessions/${sessionId}/analyze`, { method: 'POST' }, ANALYZE_TIMEOUT_MS);
     if (!res.ok) return null;
     return await parseJson<import('./types').InterviewReport>(res);
   } catch {

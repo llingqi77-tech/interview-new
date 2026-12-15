@@ -26,5 +26,12 @@ export function extractKeyPoints(topicText: string): string[] {
   return points;
 }
 
+/** 题库的任务小问是讨论议程，背景里的编号和参考答案不作为议程。 */
+export function extractDiscussionQuestions(topicText: string): string[] {
+  const section = topicText.match(/请小组[^\n]*[：:]\s*\n([\s\S]*?)(?=\n\n|$)/)?.[1];
+  if (!section) return [];
+  return [...section.matchAll(/^\d+[.、]\s*(.+)$/gm)].map((match) => match[1].trim());
+}
+
 /** 每个要点最大讨论次数（AI + 用户，沿用现有规则） */
 export const MAX_DISCUSSIONS_PER_KEY_POINT = 10;

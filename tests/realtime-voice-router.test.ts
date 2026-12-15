@@ -280,7 +280,7 @@ test('会话接线：AI 台词走 Qwen TTS，Realtime 仅保留耳会话；消�
   await c.initRealtime();
   assert.equal(c.store.getSnapshot().realtimeStatus, 'active');
   assert.equal(mouths.length, 0, 'AI 播报改用 HTTP TTS，不应预热 Realtime 嘴会话');
-  c.forcePhaseForTest({ format: 'lgd' as const, phaseIndex: 2, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
+  c.forcePhaseForTest({ format: 'lgd' as const, phaseIndex: 3, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
   await c.triggerAITurn(roles[0], { speakerKind: 'candidate', force: true });
   assert.equal(spoken.length, 0, 'AI 台词不得发送给 Realtime 嘴会话');
   const msg = c.store.getSnapshot().messages[0];
@@ -313,7 +313,7 @@ test('会话接线：AI 台词走 Qwen TTS，Realtime 仅保留耳会话；消�
   );
   await down.initRealtime();
   assert.equal(down.store.getSnapshot().realtimeStatus, 'active', '耳会话仍在，用户侧保持全双工');
-  down.forcePhaseForTest({ format: 'lgd' as const, phaseIndex: 2, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
+  down.forcePhaseForTest({ format: 'lgd' as const, phaseIndex: 3, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
   const before = spoken.length;
   await down.triggerAITurn(roles[1], { speakerKind: 'candidate', force: true });
   assert.equal(spoken.length, before, '角色播报不应使用 Realtime 嘴会话');

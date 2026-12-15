@@ -111,8 +111,8 @@ func TestReplyDeepKeyPoints(t *testing.T) {
 	}{
 		{name: "infer_at_zero_value", want: `当前正在讨论要点"用户行为与竞品分析"（已讨论0次，最多10次）`},
 		{name: "empty_falls_back", current: testPtr(""), index: 1, count: 9.99, want: `当前正在讨论要点"风险预案"（已讨论9.99次，最多10次）`},
-		{name: "next_after_ten", points: []string{`覆盖甲`, `覆盖乙`}, count: 10, want: `当前要点"覆盖甲"的讨论次数已达上限（10次）。你需要引导大家进入下一个要点"覆盖乙"`},
-		{name: "final_after_ten", current: testPtr(`指定`), index: 1, count: 10, want: `当前要点"指定"的讨论次数已达上限（10次）。这是最后一个要点`},
+		{name: "next_after_ten", points: []string{`覆盖甲`, `覆盖乙`}, count: 10, want: `当前要点"覆盖甲"的讨论次数已达上限（10次）。你要先推动大家就"覆盖甲"形成一个一致结论（少数服从多数、或多数被少数说服都行），用一句话把结论定下来，然后引导大家进入下一个要点"覆盖乙"的讨论。`},
+		{name: "final_after_ten", current: testPtr(`指定`), index: 1, count: 10, want: `当前要点"指定"的讨论次数已达上限（10次）。这是最后一个要点，你要先推动大家就"指定"形成一个一致结论`},
 		{name: "already_discussed", points: []string{`覆盖甲`, `覆盖乙`}, discussed: true, want: `所有核心要点（覆盖甲、覆盖乙）都已经讨论完毕`},
 		{name: "empty_element", points: []string{"", `第二`}, want: `需要开始讨论要点""`},
 		{name: "negative_property_index", index: -1, want: `需要开始讨论要点"undefined"`},
@@ -171,7 +171,7 @@ func TestReplySummary(t *testing.T) {
 		{name: "high_conflict_overrides_structured", phase: `总结`, persona: types.RolePersona{CooperationLevel: 1, ConflictLevel: "high"}, want: `- **对观点进行整合**`},
 		{name: "summary_guidance_from_history", phase: `总结`, content: `谁愿意总结？`, want: `**已经有人引导总结**，但还没有人自荐汇报`},
 		{name: "summary_volunteered_in_payload", phase: `总结`, content: `谁愿意总结？`, volunteered: true, want: `**已经有人自荐进行总结汇报**`},
-		{name: "summary_broad_volunteer_match", phase: `总结`, content: `我来接着说`, want: `**已经有人自荐进行总结汇报**`},
+		{name: "ordinary_task_is_not_summary_volunteer", phase: `总结`, content: `我来接着说`, want: `- **对观点进行整合**`},
 		{name: "unknown_phase", phase: `其他`, want: `【阶段要求：最后补充与面试收尾`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -184,7 +184,41 @@ func TestReplySummary(t *testing.T) {
 			if tt.name == "high_conflict_overrides_structured" {
 				absent = []string{`你是枢纽型角色`, `【重要限制】`, `**已经有人引导总结**`}
 			}
+			if tt.name == "ordinary_task_is_not_summary_volunteer" {
+				absent = append(absent, `**已经有人自荐进行总结汇报**`)
+			}
 			checkPrompt(t, BuildReplyPrompt(p), []string{tt.want}, absent)
 		})
 	}
+}
+
+func TestCountSubQuestions(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		topic string
+		want  int
+	}{
+		{"business_case_4", "……请小组讨论并产出：\n1. 矛盾是什么；\n2. 产品策略；\n3. 核心指标；\n4. 风险与应对。\n\n讨论规则：……", 4},
+		{"open_debate_2", "……请小组先内部自由选择立场（正方 / 反方），再展开辩论：\n1. 双方各提 3 个核心论点；\n2. 辩论结束后，小组需达成一个折中结论：……\n\n讨论规则：……", 2},
+		{"resource_3", "……请小组讨论后必须选出一个优先项目，并说明为什么另外两个暂缓：\n1. 判断标准；\n2. 如何排期兜底；\n3. 预判内部质疑。\n\n讨论规则：……", 3},
+		{"priority_4_with_noise", "……请小组完成排序并说明理由。\n1. 需求A\n2. 需求B\n8. 需求H\n\n请小组完成：\n1. 分三档；\n2. 评估模型；\n3. 排顺序；\n4. 低成本方案。\n\n讨论规则：……", 4},
+		{"none", "没有请小组引导语的题目正文", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := countSubQuestions(tt.topic); got != tt.want {
+				t.Errorf("countSubQuestions() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReplyOpeningTimeAllocation(t *testing.T) {
+	topic := "背景……\n\n请小组讨论并产出：\n1. 矛盾是什么；\n2. 产品策略；\n3. 核心指标。\n\n讨论规则：……"
+	p := types.ReplyPayload{Card: analystCard(), Phase: `开局框架阶段`, Topic: topic}
+	checkPrompt(t, BuildReplyPrompt(p), []string{
+		`主动把控时间分配`,
+		`题目共有 3 个小问`,
+		`每个小问约 3 分钟`,
+		`按小问 1 → 3 依次进行`,
+	}, nil)
 }

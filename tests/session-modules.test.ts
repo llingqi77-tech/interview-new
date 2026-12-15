@@ -36,7 +36,7 @@ test('openingOrder：panel 只有用户；lgd 把用户插进指定位置', () =
   assert.deepEqual(buildOpeningOrder([{ id: '' } as RoleCard], 'lgd', () => 0), ['user']);
 });
 
-test('KeyPointTracker：满次数或引导下一要点才推进；空列表是空操作', () => {
+test('KeyPointTracker：仅明确小结和转题推进，次数或时间规划不能跳题', () => {
   const tracker = new KeyPointTracker();
   tracker.reset(null);
   tracker.noteUtterance();
@@ -46,15 +46,20 @@ test('KeyPointTracker：满次数或引导下一要点才推进；空列表是�
   for (let i = 0; i < MAX_DISCUSSIONS_PER_KEY_POINT - 1; i += 1) tracker.noteUtterance();
   assert.equal(tracker.advanceIfReady('还在聊效率'), false);
   tracker.noteUtterance();
-  assert.equal(tracker.advanceIfReady('到上限了'), true);
+  assert.equal(tracker.advanceIfReady('到上限了'), false);
+  assert.equal(tracker.advanceIfReady('现在我们讨论效率，每个问题三分钟'), false);
+  assert.equal(tracker.advanceIfReady('这一问暂定结论是优先提高效率，接下来进入第二问'), true);
   assert.equal(tracker.current, '协作');
   assert.equal(tracker.discussionCount, 0);
 
   tracker.noteUtterance();
-  assert.equal(tracker.advanceIfReady('接下来我们讨论收尾'), true);
+  tracker.noteUtterance();
+  assert.equal(tracker.advanceIfReady('接下来我们讨论收尾'), false);
+  assert.equal(tracker.advanceIfReady('这一问结论是分工协作，全部小问讨论完，准备汇报'), true);
   assert.equal(tracker.allDiscussed, true);
   assert.equal(tracker.current, null);
-  assert.equal(tracker.shouldAdvancePhase('我来总结', 0.1), true);
+  assert.equal(tracker.shouldAdvancePhase('我来总结', 0.1), false);
+  assert.equal(tracker.shouldAdvancePhase('我来总结', 1), true);
   assert.equal(tracker.shouldAdvancePhase('继续聊', 0.9), false);
 });
 
@@ -150,7 +155,7 @@ test('已释放的会话不再接收新发言，也不把在途台词落库', as
   const controller = new SessionController(deps);
   controller.forcePhaseForTest({
     format: 'lgd',
-    phaseIndex: 2,
+    phaseIndex: 3,
     phaseStartedAt: Date.now(),
     openingIndex: 4,
     openingStartedAt: Date.now(),

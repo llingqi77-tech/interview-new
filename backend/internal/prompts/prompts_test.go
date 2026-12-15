@@ -39,8 +39,8 @@ func analystCard() types.RoleCard {
 func TestSystemPromptBytes(t *testing.T) {
 	// SHA-256 of the prompt templates (ported from the retired TS backend; content unchanged).
 	for _, tt := range []struct{ name, prompt, hash string }{
-		{"base", SystemPromptBase, "7dc5ef58978388c57551af7e85990af899c7984bd22f3a614aa692b32d2e002b"},
-		{"host", HostSystemPrompt, "ef5aa15e73623751f9122e82fd8817a7f472a46d5ba6783dca7337a8c18153a9"},
+		{"base", SystemPromptBase, "53d2824c2ad6c483b59b1224aae183997d1dd68eeea25a602fa816e47a979052"},
+		{"host", HostSystemPrompt, "e62905ec561f43d7f351fa8a3833d7af7c6ffbe238305cd5b28590a92e22530e"},
 		{"candidate", CandidateSystemPrompt, "0d3f4fd9735fbf05377a2ecec9c7f6c7294e98543ad945ba4bbe6a29df347ef5"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,11 +74,11 @@ func TestPersonaDescription(t *testing.T) {
 
 func TestBuildHostPrompt(t *testing.T) {
 	for _, tt := range []struct{ name, phase, directive string }{
-		{"read", `审题`, `并宣布现在开始审题。`},
-		{"opening_precedence", `主持开场兼个人陈述`, `并宣布现在开始审题。`},
+		{"read", `审题`, `并宣布现在开始。`},
+		{"opening_precedence", `主持开场兼个人陈述`, `并宣布现在开始。`},
 		{"statement", `开局框架阶段`, `说明每人约 1 分钟，邀请第一位候选人开始。`},
 		{"free_discussion", `深入讨论与方案贡献`, `宣布进入自由讨论环节`},
-		{"summary", `总结陈词`, `邀请候选人依次做总结陈词。`},
+		{"summary", `总结陈词`, `邀请小组已推选的汇报人代表全组汇报`},
 		{"transition", `收尾`, `任务：做出一句简短的流程衔接台词。`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

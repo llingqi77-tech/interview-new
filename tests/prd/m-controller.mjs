@@ -36,7 +36,7 @@ export const checks = [
       assert.equal(msgs.length, 1);
       assert.equal(msgs[0].type, 'system');
       assert.ok(msgs[0].content.includes('大家好，我是本场的主持面试官'), '开场白不是 PRD 原文');
-      assert.ok(msgs[0].content.includes('审题、自我介绍、自由讨论、总结陈词四个阶段'));
+      assert.ok(['自我介绍', '审题', '自由讨论', '总结陈词'].every((w) => msgs[0].content.includes(w)), '开场白未说明完整流程');
       controller.dispose();
     },
   },
@@ -46,7 +46,7 @@ export const checks = [
       const { controller } = await makeController({ phaseDurationsMs: { READING: 1000 } });
       controller.announceOpening();
       controller.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 0, phaseStartedAt: Date.now() - 2000,
+        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now() - 2000,
         openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
       });
       // 触发一次 tick（私有方法通过公开的 forcePhaseForTest + 定时器不可控，这里直接调 tickPhase 语义）
@@ -57,11 +57,13 @@ export const checks = [
     },
   },
   {
-    id: 'C3', area, title: '阶段切换触发倒计时提示音',
+    id: 'C3', area, title: '开场语免倒计时不播提示音，进入自我介绍时播提示音',
     async run() {
       const { controller, beeps } = await makeController();
       controller.announceOpening();
-      assert.ok(beeps.includes('start'), '开场未播放提示音');
+      assert.ok(!beeps.includes('start'), '开场语不应播倒计时提示音');
+      await new Promise((r) => setTimeout(r, 0));
+      assert.ok(beeps.includes('start'), '进入自我介绍未播放提示音');
       controller.dispose();
     },
   },
@@ -70,7 +72,7 @@ export const checks = [
     async run() {
       const { controller } = await makeController();
       controller.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now(),
+        format: 'lgd', phaseIndex: 3, phaseStartedAt: Date.now(),
         openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
       });
       controller.sendTextMessage('我来总结');
@@ -81,16 +83,17 @@ export const checks = [
     },
   },
   {
-    id: 'C5', area, title: '一键跳过 AI 自我介绍 → 直接进入自由讨论',
+    id: 'C5', area, title: '自我介绍全部讲完即自动进入审题（房间不再提供跳过按钮）',
     async run() {
-      const { controller } = await makeController();
-      controller.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 1, phaseStartedAt: Date.now(),
-        openingIndex: 1, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false,
-      });
-      controller.skipAiIntro();
-      assert.equal(controller.store.getSnapshot().phase.phaseIndex, 2);
-      controller.dispose();
+      const room = read('src/components/InterviewRoom.tsx');
+      assert.ok(!/跳过 AI 候选人自我介绍/.test(room), '房间仍保留「跳过 AI 自我介绍」按钮');
+      const stage = read('src/components/RoomStage.tsx');
+      assert.ok(!/onSkipAiIntro/.test(stage), 'RoomStage 仍接线 onSkipAiIntro');
+      const p = await load('src/engine/phaseEngine.ts');
+      const cfg = { openingOrder: ['user', 'c1', 'c2', 'c3'] };
+      let s = { ...p.initPhaseEngine(0, 'lgd', cfg), phaseIndex: 1, phaseStartedAt: 0, openingIndex: 0, openingStartedAt: 0 };
+      for (let i = 0; i < 4; i++) s = p.tickPhase(s, (i + 1) * p.INTRO_TURN_MS, 'lgd', cfg, 0).state;
+      assert.equal(p.currentPhase(s, 'lgd', cfg).id, 'READING');
     },
   },
   {
@@ -117,17 +120,19 @@ export const checks = [
     id: 'C9', area, title: '倒计时到点自动切换阶段并播报下一阶段引导语（真实 tick 循环）',
     async run() {
       const { controller } = await makeController({ phaseDurationsMs: { READING: 300 } });
-      controller.announceOpening();
+      controller.forcePhaseForTest({
+        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now() - 200,
+        openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
+      });
       controller.init();
       await new Promise((r) => setTimeout(r, 1200));
       const snap = controller.store.getSnapshot();
       controller.dispose();
-      assert.ok(snap.phase.phaseIndex >= 1, `阶段未自动推进: ${snap.phase.phaseIndex}`);
+      assert.ok(snap.phase.phaseIndex >= 3, `阶段未自动推进: ${snap.phase.phaseIndex}`);
       const announced = snap.messages.filter((m) => m.type === 'system');
-      assert.ok(announced.length >= 2, `未播报下一阶段引导语（只有 ${announced.length} 条）`);
       assert.ok(
-        announced.some((m) => m.content.includes('审题时间到')),
-        '缺少「审题 → 自我介绍」引导语'
+        announced.some((m) => m.content.includes('自由讨论')),
+        '缺少「审题 → 自由讨论」引导语'
       );
     },
   },
@@ -189,7 +194,7 @@ export const checks = [
         playBeep: () => undefined,
       });
       c.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now(),
+        format: 'lgd', phaseIndex: 3, phaseStartedAt: Date.now(),
         openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
       });
       await c.triggerAITurn(roles[0], { speakerKind: 'candidate', force: true });
@@ -206,7 +211,7 @@ export const checks = [
       const { controller } = await makeController({ phaseDurationsMs: { FREE_DISCUSSION: 1200 } });
       controller.announceOpening();
       controller.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now() - 100,
+        format: 'lgd', phaseIndex: 3, phaseStartedAt: Date.now() - 100,
         openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
       });
       controller.init();
@@ -218,12 +223,12 @@ export const checks = [
     },
   },
   {
-    id: 'C14', area, title: '阶段结束前 1 分钟由面试官给出时间提醒',
+    id: 'C14', area, title: '「还有 1 分钟」提醒已移除：阶段内不再出现该台词',
     async run() {
       const { controller } = await makeController({ phaseDurationsMs: { FREE_DISCUSSION: 90_000 } });
       controller.announceOpening();
       controller.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now() - 89_000,
+        format: 'lgd', phaseIndex: 3, phaseStartedAt: Date.now() - 89_000,
         openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
       });
       controller.init();
@@ -231,7 +236,7 @@ export const checks = [
       const snap = controller.store.getSnapshot();
       controller.dispose();
       const texts = snap.messages.map((m) => m.content).join(' | ');
-      assert.ok(texts.includes('还有 1 分钟'), `未给出 1 分钟提醒：${texts.slice(0, 160)}`);
+      assert.ok(!texts.includes('还有 1 分钟'), `不应再播报 1 分钟提醒：${texts.slice(0, 160)}`);
     },
   },
   {
@@ -239,18 +244,20 @@ export const checks = [
     async run() {
       const { controller, roles } = await makeController();
       controller.forcePhaseForTest({
-        format: 'lgd', phaseIndex: 2, phaseStartedAt: Date.now(),
+        format: 'lgd', phaseIndex: 3, phaseStartedAt: Date.now(),
         openingIndex: 0, openingStartedAt: 0, warned: false, wrapped: false, finished: false,
       });
+      // 先登记真人一次发言，使调度器接下来把话筒交给 AI 候选人
+      controller.sendUserSpeech('我先说一点看法。');
       controller.scheduleNextTurn(10);
       await new Promise((r) => setTimeout(r, 400));
       const snap = controller.store.getSnapshot();
       controller.dispose();
-      const spoken = snap.messages.filter((m) => m.type === 'message');
-      assert.ok(spoken.length >= 1, '调度器未安排任何发言');
+      const aiSpoken = snap.messages.filter((m) => m.type === 'message' && m.senderId !== 'user');
+      assert.ok(aiSpoken.length >= 1, '调度器未安排 AI 发言');
       assert.ok(
-        roles.some((r) => r.id === spoken[0].senderId),
-        `发言者不是 AI 候选人：${spoken[0].senderId}`
+        roles.some((r) => r.id === aiSpoken[0].senderId),
+        `发言者不是 AI 候选人：${aiSpoken[0].senderId}`
       );
     },
   },

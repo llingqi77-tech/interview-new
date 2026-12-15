@@ -3,6 +3,7 @@ import { USER_INFO } from '../data/userInfo.ts';
 import {
   tickPhase,
   advancePhaseByKeyword,
+  advanceOpening,
   skipAiIntro,
   skipReading as skipReadingPhase,
   currentPhase,
@@ -26,9 +27,10 @@ import {
   INTERRUPT_RULES,
   type TurnTakingState,
 } from '../engine/turnTaking.ts';
-import { extractKeyPoints } from '../engine/keyPoints.ts';
+import { extractDiscussionQuestions, extractKeyPoints } from '../engine/keyPoints.ts';
 import { KeyPointTracker } from '../engine/keyPointTracker.ts';
 import { buildOpeningOrder } from '../engine/openingOrder.ts';
+import { currentSubstage } from '../engine/discussionPlan.ts';
 import { estimateSpeechMs, playbackFallbackMs } from '../engine/speechRate.ts';
 import { generateAIReply, type ReplyParams, type ReplyResult } from '../services/geminiService.ts';
 import { VoiceService } from '../services/voiceService.ts';
@@ -155,6 +157,9 @@ export class SessionController {
   private lastAnnouncedPhase: PhaseId | null = null;
   /** 真人是否主动争取了总结（报告加分） */
   private summaryByUser = false;
+  private summarizerId: string | null = null;
+  private discussionStartedAt = 0;
+  private summaryTurnGranted = false;
   /** 开场白是否已播报 */
   private openingAnnounced = false;
   /** 单面：候选人自我介绍原文（用于 STAR 即时出题） */
@@ -224,7 +229,10 @@ export class SessionController {
   addMessage(msg: Message): void {
     const messages = [...this.snap.messages, msg];
     this.store.set({ messages });
-    this.keyPoints.noteUtterance();
+    const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (this.format === 'lgd' && phase.id === 'FREE_DISCUSSION' && msg.senderId !== HOST_CARD.id && msg.type !== 'system') {
+      this.keyPoints.noteUtterance();
+    }
     this.persistMessage(msg, messages.length);
   }
 
@@ -397,10 +405,25 @@ export class SessionController {
     const first = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     this.stageEnterAnnounced.add(first.id);
     this.lastAnnouncedPhase = first.id;
-    this.announceStage('OPEN', first.id);
+    const spoken = this.announceStage('OPEN', first.id);
+    // 开场语阶段不设倒计时：主持人说完开场语即进入自我介绍
+    if (this.format === 'lgd' && first.id === 'OPENING') {
+      void Promise.resolve(spoken).then(() => this.advanceFromOpening());
+    }
   }
 
-  /** 手动关闭审题：立即进入自我介绍，不再等 30 秒倒计时 */
+  /** 开场语播报结束：OPENING → INTRO */
+  private advanceFromOpening(): void {
+    if (this.format !== 'lgd' || this.finished || this.disposed) return;
+    const res = advanceOpening(this.phaseRef, Date.now(), this.format, this.phaseConfig, this.sessionStartAt);
+    if (!res.changed) return;
+    this.phaseRef = res.state;
+    this.store.set({ phase: res.state });
+    this.pushEvents(res.events);
+    this.onStageEnter(currentPhase(this.phaseRef, this.format, this.phaseConfig).id);
+  }
+
+  /** 手动关闭审题：立即进入自由讨论，不再等 2 分钟倒计时 */
   skipReading(): void {
     if (this.format !== 'lgd' || this.finished || this.disposed) return;
     const res = skipReadingPhase(this.phaseRef, Date.now(), this.format, this.phaseConfig, this.sessionStartAt);
@@ -484,10 +507,7 @@ export class SessionController {
     if (res.events.some((e) => e.event_type === 'wrap_up')) {
       this.announceStage('FREE_DISCUSSION', 'SUMMARY', false, 'free->wrap');
     }
-    // 阶段结束前 1 分钟：主持面试官给一句时间提醒（PRD 4.）
-    if (res.events.some((e) => e.event_type === 'time_warning')) {
-      this.announceTimeWarning();
-    }
+    // 阶段结束前 1 分钟提醒已按产品决策移除（WARNING_MS = 0，引擎不再产生 time_warning）
     if (res.state.finished) {
       void this.finishSession();
       return true;
@@ -529,8 +549,13 @@ export class SessionController {
    * 阶段切换播报（PRD 4.）：固定引导语 TTS + 字幕气泡 + 倒计时提示音。
    * 由主持面试官（群面）/ 主面试官（单面）说出，不重复长篇说明。
    */
-  private announceStage(from: PhaseId | 'OPEN', to: PhaseId | 'FINISHED', short = false, explicitKey?: string): void {
-    if (this.disposed) return;
+  private announceStage(
+    from: PhaseId | 'OPEN',
+    to: PhaseId | 'FINISHED',
+    short = false,
+    explicitKey?: string
+  ): Promise<void> | undefined {
+    if (this.disposed) return undefined;
     const key = explicitKey ?? transitionKey(this.format, from, to);
     const speaker = this.format === 'panel' ? this.deps.roles[0] : HOST_CARD;
     const speakerName = speaker?.name ?? (this.format === 'panel' ? '主面试官' : '主持面试官');
@@ -553,55 +578,23 @@ export class SessionController {
         metadata: { reason: 'announce', beep: true, phaseLabel: msg.content.slice(0, 12), script: key },
       },
     ]);
-    // 提示音：阶段开始 + 结束前 1 分钟 + 到点
+    // 提示音：阶段开始 + 结束前 1 分钟 + 到点（免倒计时阶段不播报提示音）
     const def = currentPhase(this.phaseRef, this.format, this.phaseConfig);
-    const beep = this.deps.playBeep ?? playBeep;
-    for (const cue of beepCuesFor({ durationMs: def.durationMs })) {
-      if (cue.kind === 'start') beep('start');
+    if (!def.manualAdvance) {
+      const beep = this.deps.playBeep ?? playBeep;
+      for (const cue of beepCuesFor({ durationMs: def.durationMs })) {
+        if (cue.kind === 'start') beep('start');
+      }
     }
     if (speaker) {
-      void this.voice?.speak(msg.content, {
+      return this.voice?.speak(msg.content, {
         voiceId: speaker.voice.voice_id,
         rate: speaker.voice.rate,
         emotion: 'neutral',
         instruction: '沉稳清晰，主持人语气',
       });
     }
-  }
-
-  /** 阶段结束前 1 分钟的时间提醒（一句话，不打断流程） */
-  private announceTimeWarning(): void {
-    if (this.disposed) return;
-    const def = currentPhase(this.phaseRef, this.format, this.phaseConfig);
-    const speaker = this.format === 'panel' ? this.deps.roles[0] : HOST_CARD;
-    const speakerName = speaker?.name ?? '面试官';
-    const content = `还有 1 分钟，${def.label}环节即将结束。`;
-    const atMs = this.elapsedAt(Date.now());
-    this.store.set({
-      messages: [
-        ...this.snap.messages,
-        {
-          id: `warn-${atMs}`,
-          senderId: speaker?.id ?? 'host',
-          senderName: speakerName,
-          content,
-          timestamp: Date.now(),
-          type: 'system',
-          startMs: atMs,
-          endMs: atMs + 3000,
-          source: 'llm',
-          emotion: 'neutral',
-        },
-      ],
-    });
-    if (speaker) {
-      void this.voice?.speak(content, {
-        voiceId: speaker.voice.voice_id,
-        rate: speaker.voice.rate,
-        emotion: 'neutral',
-        instruction: '沉稳提醒',
-      });
-    }
+    return undefined;
   }
 
   private onStageEnter(phaseId: PhaseId): void {
@@ -613,6 +606,7 @@ export class SessionController {
     this.lastAnnouncedPhase = phaseId;
     this.announceStage(prev ?? 'OPEN', phaseId);
     if (this.format === 'lgd') {
+      if (phaseId === 'FREE_DISCUSSION') this.discussionStartedAt = Date.now();
       if (phaseId === 'FREE_DISCUSSION' || phaseId === 'SUMMARY') {
         void this.triggerAITurn(HOST_CARD, { speakerKind: 'host', force: true });
       }
@@ -636,6 +630,16 @@ export class SessionController {
       return;
     }
     const now = Date.now();
+    if (this.format === 'lgd' && phase.id === 'SUMMARY' && !this.summaryTurnGranted) {
+      if (!this.summarizerId) this.summarizerId = this.deps.roles[0]?.id ?? 'user';
+      if (this.summarizerId !== 'user' && (this.snap.userSpeaking || this.withinBargeInHold(now))) {
+        this.scheduled = setTimeout(() => this.runScheduledTurn(), BARGE_IN_RETRY_MS);
+        return;
+      }
+      this.summaryTurnGranted = true;
+      this.grantTurn(this.summarizerId, now);
+      return;
+    }
     const decision = selectNextSpeaker(this.deps.roles, this.turn, {
       now,
       stageUrgency: stageUrgency(this.phaseRef, now, this.format, this.phaseConfig),
@@ -672,6 +676,11 @@ export class SessionController {
     this.pushEvents([interruptEvent(noResp.interrupterId, noResp.targetId, this.elapsedAt(now), noResp.rule)]);
     this.turn = { ...this.turn, userCalledAt: null, userMissedTurns: 0 };
     this.store.set({ awaitingUser: false });
+    // 真人自荐后未接总结话筒，明确把汇报身份转给接话的 AI。
+    // 否则提示词仍会要求 AI 等待真人汇报，只做补充。
+    if (this.format === 'lgd' && currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'SUMMARY' && this.summarizerId === 'user') {
+      this.summarizerId = noResp.interrupterId;
+    }
     this.startRoleTurn(noResp.interrupterId);
     return true;
   }
@@ -735,6 +744,22 @@ export class SessionController {
     return this.turnEpoch;
   }
 
+  /**
+   * 群面自由讨论的开场子阶段用「开局框架」提示词：先定时间分配与讨论框架，
+   * 再由后端 prompt 展开（避免开场直接从「深入讨论」切入，少了控场一步）。
+   */
+  private promptPhaseFor(
+    phase: { id: PhaseId; promptPhase: string; durationMs: number },
+    now: number,
+    speakerKind: SpeakerKind,
+  ): string {
+    if (this.format !== 'lgd' || speakerKind !== 'candidate' || phase.id !== 'FREE_DISCUSSION') {
+      return phase.promptPhase;
+    }
+    const substage = currentSubstage(now - this.phaseRef.phaseStartedAt, phase.durationMs);
+    return substage.id === 'open' ? '开局框架阶段' : phase.promptPhase;
+  }
+
   private async requestReply(card: RoleCard, speakerKind: SpeakerKind): Promise<SpokenReply> {
     const reply = this.deps.generateReply ?? generateAIReply;
     const startedAt = Date.now();
@@ -752,8 +777,12 @@ export class SessionController {
         card,
         topic: this.deps.state.topic,
         jobTitle: this.deps.state.jobTitle,
-        history: this.snap.messages,
-        phase: phase.promptPhase,
+        history: this.format === 'lgd' && this.discussionStartedAt > 0
+          ? this.snap.messages.filter((message) => message.timestamp >= this.discussionStartedAt)
+          : this.snap.messages,
+        summarySpeakerId: this.summarizerId ?? undefined,
+        summarySpeakerName: this.summarizerId === 'user' ? USER_INFO.name : this.findRole(this.summarizerId ?? '')?.name,
+        phase: this.promptPhaseFor(phase, startedAt, speakerKind),
         currentKeyPoint: this.keyPoints.current,
         keyPointDiscussionCount: this.keyPoints.discussionCount,
         allKeyPointsDiscussed: this.keyPoints.allDiscussed,
@@ -811,6 +840,9 @@ export class SessionController {
     this.turn = registerSpeak(this.turn, card.id, endedAt);
     this.grantSpeakWindow(card.id, endedAt + estimateSpeechMs(spoken.content));
     this.pushEvents([speakGrantEvent(card.id, this.elapsedAt(endedAt))]);
+    if (speakerKind === 'candidate' && phase.id === 'FREE_DISCUSSION' && !this.summarizerId && detectSummaryIntent(spoken.content)) {
+      this.summarizerId = card.id;
+    }
     if (speakerKind === 'candidate') this.maybeAdvanceKeyPoint(spoken.content);
     this.maybeAdvancePhaseByKeyword(phase, speakerKind, spoken.content);
   }
@@ -890,8 +922,11 @@ export class SessionController {
       this.selfIntroText = `${this.selfIntroText}${text}`.slice(0, 1200);
     }
     // 真人主动争取总结（PRD 5.）：改由真人总结并加分
-    if (this.format === 'lgd' && detectSummaryIntent(text)) {
+    const phaseId = currentPhase(this.phaseRef, this.format, this.phaseConfig).id;
+    if (this.format === 'lgd' && (phaseId === 'FREE_DISCUSSION' || phaseId === 'SUMMARY') && detectSummaryIntent(text)) {
       this.summaryByUser = true;
+      this.summarizerId = 'user';
+      if (phaseId === 'SUMMARY') this.summaryTurnGranted = true;
       this.pushEvents([
         {
           event_type: 'speak_grant',
@@ -1000,8 +1035,9 @@ export class SessionController {
   private loadKeyPoints(): void {
     // 优先用题库/生成结果给出的要点；没有时退回从题面正则抽取
     const provided = this.deps.keyPoints ?? [];
+    const questions = extractDiscussionQuestions(this.deps.state.topic);
     const points =
-      this.format === 'panel' ? [] : provided.length > 0 ? provided : extractKeyPoints(this.deps.state.topic);
+      this.format === 'panel' ? [] : questions.length > 0 ? questions : provided.length > 0 ? provided : extractKeyPoints(this.deps.state.topic);
     this.keyPoints.reset(points);
     this.store.set({ currentKeyPoint: this.keyPoints.current });
   }
@@ -1088,6 +1124,7 @@ export class SessionController {
   }
 
   private maybeAdvanceKeyPoint(content: string): void {
+    if (this.format !== 'lgd' || currentPhase(this.phaseRef, this.format, this.phaseConfig).id !== 'FREE_DISCUSSION') return;
     if (!this.keyPoints.advanceIfReady(content)) return;
     this.store.set({ currentKeyPoint: this.keyPoints.current });
   }

@@ -11,7 +11,7 @@ import type { InterviewReport } from './engine/reportEngine';
 import { REPORT_LOADING_HINT, REPORT_LOADING_TEXT } from './engine/reportCopy';
 import type { InputMode } from './engine/inputMode';
 import { generateInterviewReport } from './services/geminiService';
-import { createSession, updateSessionStatus, deleteSession, saveReport, triggerAnalyze } from './api';
+import { createSession, updateSessionStatus, deleteSession, saveReport } from './api';
 
 /**
  * 应用主流程（PRD 1. 整体流程总览）
@@ -131,28 +131,24 @@ const App: React.FC = () => {
 
     const durationMs = Date.now() - startedAt;
 
+    // 报告只走一条路：/api/llm analyze（服务端 analyze 失败时它自己会退回规则引擎）。
+    // 之前先试 /api/sessions/{id}/analyze、失败再把整段转写重发一遍，等于同一份
+    // 转写被 LLM 分析两次，是「报告很慢」的主要来源之一。
     try {
-      let generated: InterviewReport | null = null;
-      if (sessionId && consent) {
-        generated = await triggerAnalyze(sessionId);
-      }
-      if (!generated) {
-        generated = await generateInterviewReport({
-          format: state.format,
-          topic: state.topic,
-          jobTitle: state.jobTitle,
-          messages: history,
-          events,
-          sessionStartAt: startedAt,
-          durationMs,
-          visualRows,
-          sessionId,
-        });
-        if (sessionId && consent) {
-          void saveReport({ sessionId, report: generated });
-        }
-      }
+      const generated = await generateInterviewReport({
+        format: state.format,
+        topic: state.topic,
+        jobTitle: state.jobTitle,
+        company: state.company,
+        messages: history,
+        events,
+        sessionStartAt: startedAt,
+        durationMs,
+        visualRows,
+        sessionId,
+      });
       if (finishRunRef.current === runId) setReport(generated);
+      if (sessionId && consent) void saveReport({ sessionId, report: generated });
     } catch (e) {
       console.error('面后报告生成失败:', e);
       if (finishRunRef.current === runId) setFeedbackError(true);
