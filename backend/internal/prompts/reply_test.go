@@ -222,3 +222,20 @@ func TestReplyOpeningTimeAllocation(t *testing.T) {
 		`按小问 1 → 3 依次进行`,
 	}, nil)
 }
+
+func TestBuildSelfIntroPrompt(t *testing.T) {
+	card := analystCard()
+	card.Background = &types.CandidateBackground{
+		Education:  `硕士`,
+		School:     `985 院校`,
+		Major:      `金融学`,
+		Internship: `字节跳动 产品经理 实习`,
+	}
+	p := types.ReplyPayload{Card: card, JobTitle: `产品经理`, Phase: `自我介绍阶段`, VoiceMode: true}
+	prompt := BuildReplyPrompt(p)
+	checkPrompt(t, prompt, []string{
+		`自我介绍`, `985 院校`, `金融学`, `字节跳动 产品经理 实习`, `只输出一行 JSON`,
+	}, nil)
+	// 自我介绍只报背景，不能出现"回应/承接他人发言"的讨论式指令
+	checkPrompt(t, prompt, nil, []string{`必须回应`, `上一个发言者`, `互动规则`, `最近讨论历史`})
+}

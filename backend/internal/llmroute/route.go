@@ -277,6 +277,15 @@ func sanitizeCard(raw map[string]any) *types.RoleCard {
 	if !ok {
 		summaryTendency = 0.3
 	}
+	var background *types.CandidateBackground
+	if bgRaw, ok := raw["background"].(map[string]any); ok {
+		background = &types.CandidateBackground{
+			Education:  sliceStr(textField(bgRaw, "education", ""), 16),
+			School:     sliceStr(textField(bgRaw, "school", ""), 64),
+			Major:      sliceStr(textField(bgRaw, "major", ""), 64),
+			Internship: sliceStr(textField(bgRaw, "internship", ""), 128),
+		}
+	}
 	return &types.RoleCard{
 		ID:       sliceStr(id, 64),
 		Name:     sliceStr(name, 32),
@@ -303,6 +312,7 @@ func sanitizeCard(raw map[string]any) *types.RoleCard {
 			ResponseToChallenge:  sliceStr(textField(behavior, "response_to_challenge", "compromise"), 64),
 			SummaryTendency:      summaryTendency,
 		},
+		Background: background,
 	}
 }
 

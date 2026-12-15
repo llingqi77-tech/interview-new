@@ -197,6 +197,12 @@ export class SessionController {
   init(): void {
     this.disposed = false;
     this.finished = false;
+    // 重新 init（如 StrictMode 二次挂载 / 复用实例）时重置播报状态，
+    // 否则开场白只在第一次挂载播报，第二次直接因 openingAnnounced=true 被跳过。
+    this.openingAnnounced = false;
+    this.stageEnterAnnounced.clear();
+    this.lastAnnouncedPhase = null;
+    this.openingTriggered.clear();
     this.sessionStartAt = Date.now();
     this.loadKeyPoints();
     this.startVoice();

@@ -9,8 +9,40 @@ import (
 	"interview/backend/internal/types"
 )
 
+// BuildSelfIntroPrompt asks a candidate to introduce only their background
+// (school / major / internship), without responding to or continuing others.
+func BuildSelfIntroPrompt(p types.ReplyPayload) string {
+	background := `你的学校、专业和实习背景。`
+	if bg := p.Card.Background; bg != nil {
+		background = fmt.Sprintf(`学校：%s；专业：%s；学历：%s；实习：%s`, bg.School, bg.Major, bg.Education, bg.Internship)
+	}
+	voiceHint := ""
+	if p.VoiceMode {
+		voiceHint = `
+【输出格式（必须严格遵守）】只输出一行 JSON，不要输出任何其他文字：
+{"content": "你的自我介绍（100字以内）", "emotion": "neutral|positive", "target": null, "stepfun_tts_instruction": "语气指令，如：自然、自信"}`
+	}
+	return fmt.Sprintf(`你正在参加一场【%s】岗位的无领导小组讨论面试，当前是【自我介绍】环节。
+你是：%s（%s）
+
+你的真实背景（必须照实介绍，不得编造或改动）：
+%s
+
+任务：做一段 1 分钟以内的自我介绍，只介绍自己的学校、专业和实习背景。
+
+硬性规则：
+- 只陈述自己的背景，不要评价、回应、承接或延续前面任何人的发言。
+- 不要使用"刚才XX说"、"我同意XX"、"我也赞同"、"承接前面"等表达。
+- 不要提问，不要进入自由讨论，不要发表对题目的观点。
+- 口语自然，2-4 句，绝对禁止 Markdown 格式。
+%s`, p.JobTitle, p.Card.Name, PersonaDescription(p.Card), background, voiceHint)
+}
+
 // BuildReplyPrompt assembles one LGD candidate's speaking instructions.
 func BuildReplyPrompt(p types.ReplyPayload) string {
+	if strings.Contains(p.Phase, `自我介绍`) {
+		return BuildSelfIntroPrompt(p)
+	}
 	recent := historyTail(p.History, 10)
 	first := len(p.History) == 0 || (len(p.History) == 1 && p.History[0].SenderID == p.Card.ID)
 	lastIsUser := false

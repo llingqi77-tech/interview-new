@@ -29,10 +29,10 @@ test('speechRate：空文本落到 800ms，长文本按 2.8 字/秒且不封顶'
   assert.equal(userReplyDelayMs('a'.repeat(280)), 6_000);
 });
 
-test('openingOrder：panel 只有用户；lgd 把用户插进指定位置', () => {
+test('openingOrder：panel 只有用户；lgd 真人先开始，然后才是 AI 候选人', () => {
   assert.deepEqual(buildOpeningOrder(cards, 'panel', () => 0), ['user']);
   assert.deepEqual(buildOpeningOrder(cards, 'lgd', () => 0), ['user', cards[0].id, cards[1].id]);
-  assert.deepEqual(buildOpeningOrder(cards, 'lgd', () => 0.99), [cards[0].id, cards[1].id, 'user']);
+  assert.deepEqual(buildOpeningOrder(cards, 'lgd', () => 0.99), ['user', cards[0].id, cards[1].id]);
   assert.deepEqual(buildOpeningOrder([{ id: '' } as RoleCard], 'lgd', () => 0), ['user']);
 });
 
