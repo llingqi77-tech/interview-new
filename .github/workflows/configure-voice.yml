@@ -1,0 +1,72 @@
+# 手动触发：把 OpenAI Next Key 写入 ECS 的 app.env 并重启 app。
+# 用法：仓库 Settings → Secrets and variables → Actions 添加
+#       OPENAI_NEXT_API_KEY（值 = 你的 key），然后本工作流点 Run workflow。
+# Key 只在 Actions 运行时注入，不落仓库、不进聊天记录；日志自动打码。
+name: Configure voice keys
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_DIR: /opt/interview
+
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查 Secret 是否已配置
+        run: |
+          if [ -z "${{ secrets.OPENAI_NEXT_API_KEY }}" ]; then
+            echo "::error::仓库未配置 OPENAI_NEXT_API_KEY Secret，请先在 Settings → Secrets and variables → Actions 添加后再运行"
+            exit 1
+          fi
+
+      - name: 准备 SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ secrets.SSH_PORT || 22 }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host ecs
+            HostName ${{ secrets.SSH_HOST }}
+            User ${{ secrets.SSH_USER }}
+            Port ${{ secrets.SSH_PORT || 22 }}
+            IdentityFile ~/.ssh/id_deploy
+            StrictHostKeyChecking accept-new
+            ServerAliveInterval 30
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: 写入 OPENAI_NEXT_API_KEY 并重启 app
+        run: |
+          set -euo pipefail
+          umask 077
+          # Secret 通过文件传到服务器，避免在命令行里直接出现（日志仍会被 GitHub 打码）
+          cat > key.tmp <<'EOF'
+          ${{ secrets.OPENAI_NEXT_API_KEY }}
+          EOF
+          scp -q key.tmp ecs:$APP_DIR/.openai-next-key.tmp
+          rm -f key.tmp
+          ssh ecs "cd $APP_DIR && \
+            KEY=\$(tr -d '[:space:]' < .openai-next-key.tmp) && \
+            rm -f .openai-next-key.tmp && \
+            touch app.env && chmod 600 app.env && \
+            if grep -q '^OPENAI_NEXT_API_KEY=' app.env; then \
+              sed -i 's|^OPENAI_NEXT_API_KEY=.*|OPENAI_NEXT_API_KEY='\$KEY'|' app.env; \
+            else \
+              printf 'OPENAI_NEXT_API_KEY=%s\n' \$KEY >> app.env; \
+            fi && \
+            grep -q '^QWEN_TTS_MODEL=' app.env || echo 'QWEN_TTS_MODEL=qwen3-tts-flash' >> app.env; \
+            grep -q '^QWEN_TTS_VOICE=' app.env || echo 'QWEN_TTS_VOICE=Cherry' >> app.env; \
+            docker compose --env-file deploy.env up -d --no-deps app"
+
+      - name: 验证服务器配置已写入
+        run: |
+          ssh ecs "cd $APP_DIR && grep -oE '^(OPENAI_NEXT_API_KEY|QWEN_TTS_MODEL|QWEN_TTS_VOICE)=' app.env"
