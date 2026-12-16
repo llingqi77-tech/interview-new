@@ -631,6 +631,8 @@ export class SessionController {
     this.scheduled = null;
     if (this.finished || this.disposed) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    // 自我介绍由固定顺序和每人计时推进，禁止普通讨论调度抢占真人回合。
+    if (this.format === 'lgd' && phase.id !== 'FREE_DISCUSSION' && phase.id !== 'SUMMARY') return;
     if (!phase.allowSpeech || this.generating.size > 0) return;
     if (this.aiVoicePlaying()) {
       this.scheduled = setTimeout(() => this.runScheduledTurn(), AI_PLAYING_RETRY_MS);

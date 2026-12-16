@@ -88,6 +88,8 @@ export class VoiceService {
   private caps: VoiceCapabilities;
   private inputMode: InputMode;
   private outputMode: OutputMode;
+  /** init 探测的幂等句柄：speak 在探测进行中时先等它结束，避免用未验证的默认输出模式 */
+  private initPromise: Promise<VoiceCapabilities> | null = null;
 
   // Web Speech 兜底
   private recognition: any = null;
@@ -131,8 +133,13 @@ export class VoiceService {
     return this.caps;
   }
 
-  /** 初始化：探测 ASR / Qwen TTS 服务端配置，不可用则降级 */
-  async init(): Promise<VoiceCapabilities> {
+  /** 初始化（幂等）：探测 ASR / Qwen TTS 服务端配置，不可用则降级 */
+  init(): Promise<VoiceCapabilities> {
+    if (!this.initPromise) this.initPromise = this.probeCapabilities();
+    return this.initPromise;
+  }
+
+  private async probeCapabilities(): Promise<VoiceCapabilities> {
     // ASR 凭证探测
     if (this.inputMode === 'stepfun-asr') {
       try {
@@ -374,7 +381,11 @@ export class VoiceService {
   /** 播放 AI 发言（流式 TTS）；text-only 模式为 no-op（界面已展示文字） */
   async speak(text: string, opts: SpeakOptions): Promise<void> {
     if (!text) return;
+    // 若 init 已在探测中，先等它完成再播报：否则首次播报会用未验证的默认输出模式，
+    // TTS 探活失败时第一段音频被静默丢弃，表现为「开场语没声、直接跳过」。
     const requestId = ++this.playbackRequestId;
+    if (this.initPromise) await this.initPromise;
+    if (requestId !== this.playbackRequestId) return;
     const chunks = splitForQwenTts(text, 520);
     for (const chunk of chunks) {
       if (requestId !== this.playbackRequestId) return;
@@ -484,6 +495,10 @@ export class VoiceService {
       if (!stale) {
         console.error('Qwen TTS 失败，降级浏览器语音/文字播报:', err);
         this.setOutputMode(this.caps.hasSpeechSynthesis ? 'webspeech-tts' : 'text-only');
+        // 首段失败也立即用浏览器播出，不能只让后续台词享受降级。
+        if (this.caps.hasSpeechSynthesis && this.speechChain === generation) {
+          await this.speakWebSpeechTts(text, opts);
+        }
       }
     } finally {
       // 等音频队列播完再置闲（barge-in 会立即清空队列 → 立即返回）；

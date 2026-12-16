@@ -193,6 +193,28 @@ test('TC-12/G.1: TTS 代理 SSE 流式（/api/tts：voice/rate/instruction 透�
   assert.equal(voice.isSpeaking(), false, '播完后仍在说话态');
 });
 
+test('首次播报等待初始化，初始化期间取消的开场不得迟到播放', async () => {
+  let finishProbe!: (response: Response) => void;
+  let ttsCalls = 0;
+  globalThis.fetch = (async (url: string) => {
+    if (url === '/api/tts-token') return new Promise<Response>((resolve) => { finishProbe = resolve; });
+    ttsCalls++;
+    return new Response('', { status: 200 });
+  }) as typeof fetch;
+  const voice = new VoiceService({ inputMode: 'text', outputMode: 'qwen-tts' });
+  const ready = voice.init();
+  const opening = voice.speak('主持人开场', { voiceId: 'zhengpaiqingnian' });
+  assert.equal(ttsCalls, 0);
+  voice.bargeIn();
+  finishProbe(new Response('{}', { status: 200 }));
+  await ready;
+  await opening;
+  assert.equal(ttsCalls, 0, '被取消的旧开场不得在初始化完成后重新出声');
+  await voice.speak('新的开场', { voiceId: 'zhengpaiqingnian' });
+  assert.equal(ttsCalls, 1);
+  voice.dispose();
+});
+
 test('TC-04: barge-in —— 用户抢话时同步停止播报（≤300ms）', async () => {
   globalThis.fetch = (async () => {
     const stream = new ReadableStream({

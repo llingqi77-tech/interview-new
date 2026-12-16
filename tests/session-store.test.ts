@@ -51,6 +51,22 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const FREE_DISCUSSION = { format: 'lgd' as const, phaseIndex: 3, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false };
 
+test('真人介绍后普通调度不得越过固定介绍顺序派AI发言', async () => {
+  let replies = 0;
+  const c = new SessionController(makeDeps({ generateReply: async () => {
+    replies++;
+    return { content: '不应出现', emotion: 'neutral', target: null, stepfun_tts_instruction: null };
+  } }));
+  try {
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseIndex: 1, openingIndex: 0, phaseStartedAt: Date.now() });
+    c.sendUserSpeech('我来自复旦大学，计算机专业，在互联网公司实习。');
+    c.scheduleNextTurn(0);
+    await sleep(50);
+    assert.equal(replies, 0);
+    assert.equal(c.store.getSnapshot().phase.openingIndex, 0);
+  } finally { c.dispose(); }
+});
+
 test('真人在讨论中自荐后，总结环节首先交给真人', async () => {
   let replies = 0;
   const c = new SessionController(makeDeps({ generateReply: async () => {
