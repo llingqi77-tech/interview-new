@@ -1,0 +1,26 @@
+name: Voice diagnostics
+on:
+  push:
+    branches: [codex/voice-diagnostics]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect public TTS response
+        run: |
+          python3 - <<'PY'
+          import json, ssl, urllib.request, urllib.error
+          request = urllib.request.Request('https://groupinterview.online:8443/api/tts',
+              data=json.dumps({'text':'下面进入自我介绍环节，每人一分钟，请先由你开始。'}).encode(),
+              headers={'Content-Type':'application/json'})
+          try:
+              with urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=90) as response:
+                  print('status=',response.status, 'response_bytes=',len(response.read()))
+          except urllib.error.HTTPError as error:
+              print('status=',error.code)
+              print(error.read(4000).decode())
+              raise
+          PY
