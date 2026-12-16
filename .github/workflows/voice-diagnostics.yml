@@ -23,11 +23,15 @@ jobs:
           with urllib.request.urlopen(config_request, context=ssl._create_unverified_context(), timeout=30) as response:
               config = json.load(response)
           print('production_model=',config.get('model'),'production_voice=',config.get('voice_id'))
-          for mode in ['sse', 'audio', None]:
-              payload = {'model':config['model'],'input':'你好，欢迎参加面试。','voice':config['voice_id'],'response_format':'pcm','speed':1}
+          for mode, accept, speed in [('sse',False,True),('sse',True,False),('sse',False,False)]:
+              payload = {'model':config['model'],'input':'你好，欢迎参加面试。','voice':config['voice_id'],'response_format':'pcm'}
+              if speed: payload['speed'] = 1
               if mode: payload['stream_format'] = mode
+              print('accept=',accept,'speed=',speed)
+              headers = {'Content-Type':'application/json','Authorization':'Bearer '+key,'User-Agent':'Go-http-client/1.1'}
+              if accept: headers['Accept'] = 'text/event-stream, audio/pcm, application/octet-stream'
               request = urllib.request.Request('https://api.openai-next.com/v1/audio/speech',
-                  data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'User-Agent':'Go-http-client/1.1','Accept':'text/event-stream, audio/pcm, application/octet-stream'})
+                  data=json.dumps(payload).encode(), headers=headers)
               try:
                   with urllib.request.urlopen(request, timeout=60) as response:
                       body = response.read()
