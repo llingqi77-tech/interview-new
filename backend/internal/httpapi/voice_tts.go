@@ -101,7 +101,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Accept", "text/event-stream, audio/pcm, application/octet-stream")
+	// 不限制 Accept：该网关对 PCM/SSE Accept 会误走 JSON 解析分支并返回 500。
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		httpx.JSON(w, 502, map[string]any{"error": "TTS_UPSTREAM_UNREACHABLE", "message": err.Error()})
@@ -118,6 +118,19 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	// 网关可能忽略 response_format=pcm，返回完整 MP3。保留真实编码，交给浏览器解码。
+	if strings.Contains(contentType, "audio/mpeg") || strings.Contains(contentType, "audio/mp3") || strings.Contains(contentType, "audio/wav") {
+		audio, readErr := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024+1))
+		if readErr != nil || len(audio) == 0 || len(audio) > 16*1024*1024 {
+			httpx.Err(w, 502, "语音上游未返回有效音频或超过大小限制")
+			return
+		}
+		sse := httpx.NewSSEWriter(w)
+		sse.Send("delta", map[string]any{"audio": base64.StdEncoding.EncodeToString(audio), "encoding": "encoded"})
+		sse.Send("done", map[string]any{})
+		sse.Close()
+		return
+	}
 	if !strings.Contains(contentType, "text/event-stream") &&
 		!strings.Contains(contentType, "audio/pcm") &&
 		!strings.Contains(contentType, "application/octet-stream") {
@@ -158,10 +171,10 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	err = pipeUpstreamSSE(resp.Body, func(payload string) {
 		var data struct {
-			Type    string `json:"type"`
-			Audio   string `json:"audio"`
-			Delta   string `json:"delta"`
-			Output  struct {
+			Type   string `json:"type"`
+			Audio  string `json:"audio"`
+			Delta  string `json:"delta"`
+			Output struct {
 				Audio struct {
 					Data string `json:"data"`
 				} `json:"audio"`

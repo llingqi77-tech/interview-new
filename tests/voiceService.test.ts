@@ -58,6 +58,9 @@ class MockAudioSource {
 
 class MockAudioContext {
   static sources: MockAudioSource[] = [];
+  async decodeAudioData(_data: ArrayBuffer) {
+    return { duration: 0.01, getChannelData: () => new Float32Array(240) };
+  }
   state = 'running';
   currentTime = 0;
   destination = {};
@@ -212,6 +215,15 @@ test('首次播报等待初始化，初始化期间取消的开场不得迟到�
   assert.equal(ttsCalls, 0, '被取消的旧开场不得在初始化完成后重新出声');
   await voice.speak('新的开场', { voiceId: 'zhengpaiqingnian' });
   assert.equal(ttsCalls, 1);
+  voice.dispose();
+});
+
+test('网关返回MP3时按编码音频解码播放，不当作PCM噪声', async () => {
+  globalThis.fetch = (async () => new Response('event: delta\ndata: {"audio":"SUQz","encoding":"encoded"}\n\nevent: done\ndata: {}\n\n')) as typeof fetch;
+  const voice = new VoiceService({ outputMode: 'qwen-tts' });
+  await voice.speak('主持人开场', { voiceId: 'Cherry' });
+  assert.equal(MockAudioContext.sources.length, 1);
+  assert.equal(MockAudioContext.sources[0].buffer.duration, 0.01);
   voice.dispose();
 });
 

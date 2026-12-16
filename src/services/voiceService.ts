@@ -466,7 +466,7 @@ export class VoiceService {
             const event = block.match(/^event: (.+)$/m)?.[1] ?? 'message';
             const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
             if (!dataLine) continue;
-            let data: { audio?: string; message?: string };
+            let data: { audio?: string; message?: string; encoding?: string };
             try {
               data = JSON.parse(dataLine.slice(6));
             } catch {
@@ -477,7 +477,14 @@ export class VoiceService {
                 receivedFirstAudio = true;
                 console.info('[voice-metrics] tts_first_audio_ms', { ms: Math.round(performance.now() - requestStartedAt) });
               }
-              this.enqueuePcm16(data.audio);
+              if (data.encoding === 'encoded') {
+                const bytes = Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0));
+                const audio = await this.audioCtx!.decodeAudioData(bytes.buffer);
+                if (this.speechChain !== generation) { stale = true; break; }
+                this.enqueueAudioBuffer(audio);
+              } else {
+                this.enqueuePcm16(data.audio);
+              }
             } else if (event === 'error') {
               throw new Error(String(data.message ?? 'TTS 上游错误'));
             }
@@ -533,6 +540,14 @@ export class VoiceService {
       const buffer = this.audioCtx.createBuffer(1, samples.length, 24000);
       const channel = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
+      this.enqueueAudioBuffer(buffer);
+    } catch (err) {
+      console.error('PCM 解码失败:', err);
+    }
+  }
+
+  private enqueueAudioBuffer(buffer: AudioBuffer): void {
+      if (!this.audioCtx) return;
       const source = this.audioCtx.createBufferSource();
       source.buffer = buffer;
       source.connect(this.audioCtx.destination);
@@ -543,9 +558,6 @@ export class VoiceService {
         this.audioQueue = this.audioQueue.filter((s) => s !== source);
       };
       this.audioQueue.push(source);
-    } catch (err) {
-      console.error('PCM 解码失败:', err);
-    }
   }
 
   /** Web Speech TTS 兜底播报（无 key 可用；barge-in 经 speechSynthesis.cancel 即时生效） */

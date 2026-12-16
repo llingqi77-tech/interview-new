@@ -218,7 +218,7 @@ jobs:
           VOICE_CHECK_URL: ${{ vars.PUBLIC_URL }}
         run: |
           python3 - <<'PY'
-          import json, os, ssl, urllib.request
+          import json, os, ssl, urllib.request, subprocess
           lines = [
               '大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，最后 5 分钟总结陈词。',
               '下面进入自我介绍环节，每人 1 分钟，请先由你开始。',
@@ -238,8 +238,11 @@ jobs:
                           data = json.loads(line[6:])
                           if data.get('audio'):
                               audio_chunks += 1
-                              audio_bytes += len(base64.b64decode(data['audio']))
-              print(f'host_line={index} audio_chunks={audio_chunks} pcm_bytes={audio_bytes}')
+                              audio = base64.b64decode(data['audio'])
+                              audio_bytes += len(audio)
+                              if data.get('encoding') == 'encoded':
+                                  subprocess.run(['ffmpeg','-v','error','-i','pipe:0','-f','null','-'], input=audio, check=True)
+              print(f'host_line={index} audio_chunks={audio_chunks} audio_bytes={audio_bytes} decode=passed')
               if not audio_bytes:
                   raise RuntimeError(f'主持词 {index} 未返回音频，不能以字幕或 HTTP 200 判定播报成功')
           PY
