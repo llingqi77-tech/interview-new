@@ -18,11 +18,16 @@ jobs:
           key = os.environ['VOICE_PROBE_KEY']
           if not key:
               raise RuntimeError('Voice credential not configured in Actions')
+          import ssl
+          config_request = urllib.request.Request('https://groupinterview.online:8443/api/tts-token', data=b'{}', headers={'Content-Type':'application/json'})
+          with urllib.request.urlopen(config_request, context=ssl._create_unverified_context(), timeout=30) as response:
+              config = json.load(response)
+          print('production_model=',config.get('model'),'production_voice=',config.get('voice_id'))
           for mode in ['sse', 'audio', None]:
-              payload = {'model':'qwen3-tts-flash','input':'你好，欢迎参加面试。','voice':'Cherry','response_format':'pcm'}
+              payload = {'model':config['model'],'input':'你好，欢迎参加面试。','voice':config['voice_id'],'response_format':'pcm','speed':1}
               if mode: payload['stream_format'] = mode
               request = urllib.request.Request('https://api.openai-next.com/v1/audio/speech',
-                  data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'User-Agent':'Go-http-client/1.1'})
+                  data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'User-Agent':'Go-http-client/1.1','Accept':'text/event-stream, audio/pcm, application/octet-stream'})
               try:
                   with urllib.request.urlopen(request, timeout=60) as response:
                       body = response.read()
