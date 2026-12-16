@@ -22,7 +22,7 @@ jobs:
               payload = {'model':'qwen3-tts-flash','input':'你好，欢迎参加面试。','voice':'Cherry','response_format':'pcm'}
               if mode: payload['stream_format'] = mode
               request = urllib.request.Request('https://api.openai-next.com/v1/audio/speech',
-                  data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+key})
+                  data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+key,'User-Agent':'Go-http-client/1.1'})
               try:
                   with urllib.request.urlopen(request, timeout=60) as response:
                       body = response.read()
