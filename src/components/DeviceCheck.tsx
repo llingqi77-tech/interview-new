@@ -1,10 +1,10 @@
+import { preloadOpening } from '../services/voiceService';
 import React, { useState, useEffect, useRef } from 'react';
 import type { InterviewFormat } from '../types';
 import {
   MOBILE_HINTS,
   nextFacingMode,
   probeNetwork,
-  probeRealtime,
   resolveDegradation,
   withPermissionTimeout,
   type DeviceState,
@@ -63,9 +63,6 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
   const [speakerStatus, setSpeakerStatus] = useState<CheckStatus>('pending');
   const [networkStatus, setNetworkStatus] = useState<CheckStatus>('pending');
   const [networkDetail, setNetworkDetail] = useState<string>('');
-  /** 实时语音链路可用性（POST /api/realtime-token 探测；进房前就知道能不能免按键） */
-  const [realtimeStatus, setRealtimeStatus] = useState<CheckStatus>('pending');
-  const [realtimeDetail, setRealtimeDetail] = useState<string>('');
   // 摄像头默认关闭：未检测即视为跳过（纯语音模式），避免用户卡在「必须点一次摄像头」
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
@@ -103,12 +100,7 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
           : `${detail} · API 不可达（弱网降级纯语音）`
       );
     });
-    // 实时语音：服务端能不能签凭证。提前探一次，进房后就不用先连一次失败再降级。
-    void probeRealtime().then((probe) => {
-      if (cancelled) return;
-      setRealtimeStatus(probe.available ? 'passed' : 'failed');
-      setRealtimeDetail(probe.reason ?? '');
-    });
+    if (format === 'lgd') preloadOpening();
     return () => {
       cancelled = true;
     };
@@ -380,14 +372,7 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
             <div>
               <div className="font-semibold text-ink flex items-center gap-2">网络 {statusIcon(networkStatus)}</div>
               <div className="text-xs text-muted mt-1">{networkDetail || '检测连通性与 API 探测延迟'}</div>
-              {realtimeStatus === 'failed' && (
-                <div className="text-xs text-muted mt-1">
-                  实时语音不可用{realtimeDetail ? `：${realtimeDetail}` : ''} · 本场用按键说话
-                </div>
-              )}
-              {realtimeStatus === 'passed' && (
-                <div className="text-xs text-muted mt-1">实时语音链路可用（免按键，服务端代理已就绪）</div>
-              )}
+              <div className="text-xs text-muted mt-1">点击开始发言，再点一次结束并提交</div>
               {networkStatus === 'failed' && <div className="text-xs text-warning mt-1">弱网将自动降级为纯语音/纯文字模式</div>}
             </div>
           </div>
@@ -464,7 +449,6 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
                 camera: cameraEnabled && cameraStatus === 'passed' ? 'ok' : 'skipped',
                 speaker: speakerStatus === 'passed' ? 'ok' : 'skipped',
                 network: networkStatus === 'failed' ? 'failed' : 'ok',
-                realtime: realtimeStatus === 'passed' ? 'ok' : realtimeStatus === 'failed' ? 'failed' : 'skipped',
                 micLevel,
                 networkLatencyMs: networkLatencyRef.current,
               };

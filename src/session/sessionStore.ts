@@ -28,6 +28,8 @@ export interface SessionSnapshot {
   /** 设备态（跨模式共享；摄像头流本体由 SessionController 持有） */
   cameraOn: boolean;
   micOn: boolean;
+  transcribing: boolean;
+  recordingHint: string;
 }
 
 export type SessionListener = () => void;
@@ -55,7 +57,9 @@ export function makeInitialSnapshot(now: number, opts?: { cameraOn?: boolean }):
     caps: null,
     realtimeStatus: 'off',
     cameraOn: opts?.cameraOn ?? false,
-    micOn: true,
+    micOn: false,
+    transcribing: false,
+    recordingHint: '',
   };
 }
 

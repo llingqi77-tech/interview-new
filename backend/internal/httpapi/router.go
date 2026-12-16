@@ -22,16 +22,17 @@ import (
 
 // Server 聚合全部依赖。
 type Server struct {
-	Config   *config.Store
-	DB       *db.DB
-	Store    *store.Store
-	Writer   *writer.Writer
-	Limiter  *hot.Limiter
-	Quota    *hot.Quota
-	LLM      *llm.Client
-	Route    *llmroute.Service
-	Realtime *realtime.Proxy
-	WebUI    http.Handler // embed 的静态资源 + SPA 兜底
+	hostAudio hostAudioCache
+	Config    *config.Store
+	DB        *db.DB
+	Store     *store.Store
+	Writer    *writer.Writer
+	Limiter   *hot.Limiter
+	Quota     *hot.Quota
+	LLM       *llm.Client
+	Route     *llmroute.Service
+	Realtime  *realtime.Proxy
+	WebUI     http.Handler // embed 的静态资源 + SPA 兜底
 	// Metrics 是进程内计数器（/metrics）。为 nil 时 Routes 自动补一个，
 	// 这样测试里直接构造 Server 也不会 nil panic。
 	Metrics *metrics

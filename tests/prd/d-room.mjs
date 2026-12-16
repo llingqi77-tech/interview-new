@@ -150,11 +150,14 @@ export const checks = [
     },
   },
   {
-    id: 'R13', area, title: '底部工具条：静音 / 摄像头 / 语音输入 / 打断 AI / 文字输入',
+    id: 'R13', area, title: '底部工具条：摄像头 / 手动发言及抢话 / 文字输入',
     async run() {
       const C = await load('src/components/InterviewRoom.tsx');
       const html = render(C, fixture());
-      contains(html, '静音', '摄像头', '语音输入', '打断', '文字输入');
+      contains(html, '摄像头', '抢话并发言', '文字输入');
+      contains(render(C, {...fixture(), streaming:false, speakingRight:{kind:'idle', label:''}}), '开始发言');
+      contains(render(C, {...fixture(), listening:true}), '结束发言');
+      assert.ok(!html.includes('静音'));
     },
   },
   {

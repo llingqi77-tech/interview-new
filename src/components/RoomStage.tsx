@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { GameEvent, InterviewFormat, InterviewerCard, Message, RoleCard, SimulationState, VisualFeatureRow } from '../types';
 import { useSession } from '../session/useSession';
 import { buildRoomView } from '../engine/roomView';
 import { RoomClockProvider } from './roomClock';
-import { effectiveInputMode, type InputMode } from '../engine/inputMode';
+import { type InputMode } from '../engine/inputMode';
 import InterviewRoom from './InterviewRoom';
 
 /**
@@ -52,11 +52,6 @@ const RoomStage: React.FC<RoomStageProps> = ({
     return () => clearInterval(timer);
   }, []);
   const [topicOpen, setTopicOpen] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [partial, setPartial] = useState('');
-  /** ASR 最终转写去重标记：回调已写入的文本，stop 时不得再追加一遍 */
-  const asrFinalRef = useRef('');
-
   const deps = useMemo(
     () => ({
       state,
@@ -74,81 +69,26 @@ const RoomStage: React.FC<RoomStageProps> = ({
 
   const { controller, snapshot } = useSession(deps);
 
-  // realtime 耳会话接管后，按键 ASR 已在 controller 侧取消；UI 也必须退出录音态
-  useEffect(() => {
-    if (snapshot.realtimeStatus !== 'active') return;
-    setListening(false);
-    setPartial('');
-    asrFinalRef.current = '';
-  }, [snapshot.realtimeStatus]);
-
   // 开场白：进入房间后由主持/主面试官播报一次（PRD 4.）
   useEffect(() => {
     controller.announceOpening();
   }, [controller]);
 
-  /**
-   * 实时链路是否真的在跑。
-   * active = 耳会话已建好：此时麦克风是常开的，按键的语义只能是「抢话」，
-   * 不能再走 ASR —— startUserAsr 在实时链路下会直接 return，UI 会卡在 listening。
-   */
-  const realtimeActive = snapshot.realtimeStatus === 'active';
-  /**
-   * 实际可用的输入模式。设备检测时选的 realtime 只是「期望」：
-   * 进房后 Realtime 建链失败（无 STEPFUN key / 无 WS 代理 / 断线重连耗尽）会置 fallback，
-   * 这里必须跟着降级，否则界面写着「免按键」而按下去什么都不会发生。
-   */
-  const mode = effectiveInputMode(inputMode, snapshot.realtimeStatus, {
-    asr: snapshot.caps ? snapshot.caps.inputMode === 'stepfun-asr' : true,
-    webSpeech: snapshot.caps?.hasWebSpeech ?? false,
-  });
+  const mode: InputMode = inputMode === 'text' || snapshot.caps?.inputMode === 'text'
+    ? 'text' : snapshot.caps?.inputMode === 'webspeech' ? 'webspeech' : 'asr';
 
-  const handleVoiceInput = useCallback(async () => {
-    if (realtimeActive) {
-      controller.bargeIn();
-      return;
-    }
-    if (mode === 'text') {
-      setTextInputOpen(true);
-      return;
-    }
-    if (listening) {
-      const finalText = await controller.stopUserAsr();
-      setListening(false);
-      setPartial('');
-      if (finalText && finalText !== asrFinalRef.current) controller.sendUserSpeech(finalText);
-      return;
-    }
-    controller.bargeIn();
-    asrFinalRef.current = '';
-    setListening(true);
-    await controller.startUserAsr(
-      (text) => setPartial(text),
-      (final) => {
-        asrFinalRef.current = final;
-        controller.sendUserSpeech(final);
-      }
-    );
-  }, [controller, listening, mode, realtimeActive]);
-
-  /**
-   * 交给 InterviewRoom 的回调必须引用稳定，否则 React.memo 每次都判定 props 变了。
-   * controller 挂在 ref 上不随渲染变化，这里按需重建即可。
-   */
   const actions = useMemo(
     () => ({
       onSend: (text: string) => controller.sendTextMessage(text),
-      onBargeIn: () => controller.bargeIn(),
-      onVoiceInput: () => void handleVoiceInput(),
+      onVoiceInput: () => void controller.toggleRecording(),
       onTyping: () => controller.noteUserActivity(),
-      onToggleMute: () => controller.toggleMic(),
       onToggleCamera: () => controller.toggleCamera(),
       onToggleTextInput: () => setTextInputOpen((v) => !v),
       onEnd: () => void controller.finishSession(),
       onViewTopic: () => setTopicOpen(true),
       onSkipReading: () => controller.skipReading(),
     }),
-    [controller, handleVoiceInput]
+    [controller]
   );
 
   /**
@@ -163,6 +103,7 @@ const RoomStage: React.FC<RoomStageProps> = ({
       buildRoomView({
         format,
         phaseState: snapshot.phase,
+        phaseConfig: controller.phaseConfig,
         now: snapshot.phase.phaseStartedAt,
         topic: state.topic,
         keyPoints,
@@ -170,7 +111,7 @@ const RoomStage: React.FC<RoomStageProps> = ({
         roles,
         interviewers,
         speakingCharId: snapshot.speakingCharId,
-        thinking: snapshot.isGenerating && !snapshot.streamingText,
+        thinking: snapshot.isGenerating && !snapshot.streamingText && !snapshot.speakingCharId,
         streaming: Boolean(snapshot.streamingText),
         inputMode: mode,
         degraded: snapshot.degraded ? degradedReason ?? '语音服务异常，已切换为文字输入' : degradedReason ?? null,
@@ -204,8 +145,9 @@ const RoomStage: React.FC<RoomStageProps> = ({
         <InterviewRoom
           {...view}
           {...actions}
-          listening={listening}
-          partialText={partial}
+          listening={snapshot.micOn}
+          transcribing={snapshot.transcribing}
+          partialText={snapshot.recordingHint}
         />
       </RoomClockProvider>
       {topicOpen && (

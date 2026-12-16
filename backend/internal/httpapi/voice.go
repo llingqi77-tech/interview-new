@@ -43,6 +43,10 @@ func (s *Server) handleASRToken(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	if strings.TrimSpace(s.getenv("OPENAI_NEXT_API_KEY")) != "" {
+		httpx.JSON(w, 200, map[string]any{"model": "whisper-1"})
+		return
+	}
 	key := s.stepfunKey()
 	if key == "" {
 		httpx.JSON(w, 503, map[string]any{
@@ -64,17 +68,18 @@ func (s *Server) handleASRToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleASR /api/asr：base64 音频 → StepFun ASR SSE 透传。
+// Manual recordings use the configured voice gateway, or StepFun on legacy installations.
 func (s *Server) handleASR(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
 		return
 	}
+	gatewayKey := strings.TrimSpace(s.getenv("OPENAI_NEXT_API_KEY"))
 	key := s.stepfunKey()
-	if key == "" {
+	if key == "" && gatewayKey == "" {
 		httpx.JSON(w, 503, map[string]any{
 			"error":    "STEPFUN_NOT_CONFIGURED",
-			"message":  "服务端未配置 STEPFUN_API_KEY，语音识别不可用，将降级为浏览器语音/文字",
+			"message":  "语音识别不可用，将降级为浏览器语音/文字",
 			"fallback": "webspeech",
 		})
 		return
@@ -96,6 +101,10 @@ func (s *Server) handleASR(w http.ResponseWriter, r *http.Request) {
 	}
 	if limit := s.Limiter.Check(httpx.ClientIP(r), sessionKey, 0); !limit.Allowed {
 		httpx.JSON(w, 429, map[string]any{"error": "rate_limited", "reason": limit.Reason, "retry_after_ms": limit.RetryAfterMs})
+		return
+	}
+	if gatewayKey != "" {
+		transcribeRecording(w, r, gatewayKey, audio)
 		return
 	}
 	language, _ := body["language"].(string)

@@ -19,10 +19,8 @@ test('TC-04: 用户输入/说话时调用 bargeIn（SessionController + Intervie
   // 发送消息即抢话（sendTextMessage 首步 bargeIn）
   assert.ok(/sendTextMessage\(text: string\)[\s\S]{0,400}this\.bargeIn\(\)/.test(controller), 'sendTextMessage 未先调用 bargeIn');
   assert.ok(/this\.voice\?\.bargeIn\(\)/.test(controller), 'controller.bargeIn 未调用 VoiceService.bargeIn');
-  // 语音输入/打断按钮接线到 controller.bargeIn
-  const room = readRoomUi();
-  assert.ok(/onBargeIn/.test(room), '房间未接线抢话');
-  assert.ok(/controller\.bargeIn\(\)/.test(room), '抢话未调用 controller.bargeIn');
+  assert.ok(readRoomUi().includes('controller.toggleRecording()'));
+  assert.ok(controller.slice(controller.indexOf('async toggleRecording')).includes('this.onUserVadStart()'));
 });
 test('TC-05: AI 发言超时被打断后由调度器立即安排发言（interrupt → triggerAITurn）', () => {
   const controller = readController();

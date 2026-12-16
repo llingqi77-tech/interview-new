@@ -231,7 +231,8 @@ export function tickPhase(
   now: number,
   format?: InterviewFormat,
   config?: PhaseConfig,
-  sessionStartAt: number = now
+  sessionStartAt: number = now,
+  introCompleted = false
 ): TickResult {
   if (state.finished) return { state, events: [], changed: false };
 
@@ -251,7 +252,7 @@ export function tickPhase(
   if (def.id === 'INTRO') {
     const order = config?.openingOrder ?? [];
     const turnElapsed = now - state.openingStartedAt;
-    if (turnElapsed >= INTRO_TURN_MS || state.openingIndex >= order.length) {
+    if (introCompleted || turnElapsed >= INTRO_TURN_MS || state.openingIndex >= order.length) {
       if (state.openingIndex + 1 < order.length) {
         next = { ...next, openingIndex: state.openingIndex + 1, openingStartedAt: now };
         events.push(

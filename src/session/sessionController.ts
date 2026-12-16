@@ -4,6 +4,7 @@ import {
   tickPhase,
   advancePhaseByKeyword,
   advanceOpening,
+  INTRO_TURN_MS,
   skipAiIntro,
   skipReading as skipReadingPhase,
   currentPhase,
@@ -208,7 +209,7 @@ export class SessionController {
     this.startVoice();
     this.startCamera();
     this.tickInterval = setInterval(() => this.tick(), TICK_MS);
-    void this.initRealtime();
+    // Manual turns only. Never open an always-on microphone on room entry.
   }
 
   dispose(): void {
@@ -248,6 +249,8 @@ export class SessionController {
     // 让所有在途 LLM 回合失效：结束后不得再落台词/播报，也不得混进报告
     this.turnEpoch += 1;
     this.clearScheduledTurn();
+    this.voice?.cancelAsr();
+    this.voice?.bargeIn();
     const visualRows = await this.stopVision();
     await this.saves.flush();
     // await 期间用户可能已退出房间：已放弃的会话不得再把导航劫持回报告页
@@ -286,7 +289,7 @@ export class SessionController {
         });
       }
     } finally {
-      this.endAiTurn(card.id, speakerKind, stale);
+      this.endAiTurn(card.id, speakerKind, stale || epoch !== this.turnEpoch);
     }
   }
 
@@ -328,8 +331,7 @@ export class SessionController {
   onUserVadStart(): void {
     this.userVadStartedAt = Date.now();
     const interruptedCharId = this.snap.speakingCharId ?? this.snap.activeCharId;
-    const hadScheduled = Boolean(this.scheduled);
-    const isBargeIn = Boolean(interruptedCharId) || this.snap.isGenerating || hadScheduled;
+    const isBargeIn = Boolean(interruptedCharId) || this.snap.isGenerating;
     // 用户已开口 = 对「点名」作出回应：立刻取消未回应计时，否则 5s/15s 后
     // takeOverSilentUser 会在用户还在回答时派 AI 抢话。
     this.turn = { ...this.turn, userCalledAt: null, userMissedTurns: 0 };
@@ -414,6 +416,12 @@ export class SessionController {
     const openingVoice = this.voice;
     const openingEpoch = this.turnEpoch;
     const spoken = this.announceStage('OPEN', first.id);
+    if (this.format === 'lgd') {
+      for (const card of this.deps.roles) {
+        const text = this.introduction(card);
+        if (text) this.voice?.prepareIntro(text, { voiceId: card.voice.voice_id, rate: card.voice.rate });
+      }
+    }
     // 开场语阶段不设倒计时：主持人说完开场语即进入自我介绍
     if (this.format === 'lgd' && first.id === 'OPENING') {
       void Promise.resolve(spoken).then(() => {
@@ -457,10 +465,40 @@ export class SessionController {
     this.onStageEnter(next.id);
   }
 
-  toggleMic(): void {
-    const next = !this.snap.micOn;
-    this.store.set({ micOn: next });
-    this.realtime?.setMuted(!next);
+  private recognized = '';
+
+  async toggleRecording(): Promise<void> {
+    const voice = this.voice;
+    if (!voice || this.finished || this.disposed || this.snap.transcribing) return;
+    const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (!this.snap.micOn) {
+      if (phase.id === 'OPENING' || phase.id === 'READING' ||
+          (phase.id === 'INTRO' && currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) !== 'user')) return;
+      this.onUserVadStart();
+      this.recognized = '';
+      this.store.set({ micOn: true, recordingHint: '' });
+      try {
+        await this.startUserAsr(
+          text => this.store.set({ recordingHint: text }),
+          text => { this.recognized += text; }
+        );
+        if (voice !== this.voice || !this.snap.micOn || voice.isListening()) return;
+      } catch { /* show retry below */ }
+      this.store.set({ micOn: false, userSpeaking: false, recordingHint: '无法启动麦克风，请检查权限或使用文字输入。' });
+      this.scheduleNextTurn();
+      return;
+    }
+    this.store.set({ micOn: false, transcribing: true, recordingHint: '' });
+    let text = '';
+    try {
+      text = (await this.stopUserAsr()) || this.recognized;
+    } catch { voice.cancelAsr(); }
+    if (this.voice !== voice || this.finished || this.disposed) return;
+    this.bargedInAt = 0;
+    this.store.set({ transcribing: false, userSpeaking: false,
+      recordingHint: text.trim() ? '' : '未识别到发言，请重试或使用文字输入。' });
+    if (text.trim()) this.sendUserSpeech(text);
+    else this.scheduleNextTurn();
   }
 
   toggleCamera(): void {
@@ -494,6 +532,15 @@ export class SessionController {
   private tick(): void {
     if (this.finished || this.disposed) return;
     const now = Date.now();
+    const before = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (this.snap.transcribing) return;
+    if (this.snap.micOn) {
+      const limit = before.id === 'INTRO'
+        ? this.phaseRef.openingStartedAt + INTRO_TURN_MS
+        : this.phaseRef.phaseStartedAt + before.durationMs;
+      if (now >= limit) void this.toggleRecording();
+      return;
+    }
     if (this.advancePhaseClock(now)) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     if (phase.id === 'OPENING') return;
@@ -508,8 +555,8 @@ export class SessionController {
     this.tickDiscussion(now, phase);
   }
 
-  private advancePhaseClock(now: number): boolean {
-    const res = tickPhase(this.phaseRef, now, this.format, this.phaseConfig, this.sessionStartAt);
+  private advancePhaseClock(now: number, introCompleted = false): boolean {
+    const res = tickPhase(this.phaseRef, now, this.format, this.phaseConfig, this.sessionStartAt, introCompleted);
     if (!res.changed) return false;
     const prevPhaseId = currentPhase(this.phaseRef, this.format, this.phaseConfig).id;
     this.phaseRef = res.state;
@@ -545,7 +592,7 @@ export class SessionController {
   }
 
   private tickDiscussion(now: number, phase: { id: PhaseId }): void {
-    if (this.takeOverSilentUser(now)) return;
+    if (this.snap.userSpeaking || this.takeOverSilentUser(now)) return;
     if (this.handleSpeakTimeout(now)) return;
     if (this.shouldNudgeHost(now, phase.id)) {
       this.lastHostNudgeAt = now;
@@ -601,7 +648,7 @@ export class SessionController {
     if (speaker) {
       return this.voice?.speak(msg.content, {
         voiceId: speaker.voice.voice_id,
-        rate: speaker.voice.rate,
+        rate: key === 'open->opening' || key === 'opening->intro' ? 1 : speaker.voice.rate,
         emotion: 'neutral',
         instruction: '沉稳清晰，主持人语气',
       });
@@ -616,7 +663,16 @@ export class SessionController {
     this.turnEpoch += 1;
     const prev = this.lastAnnouncedPhase;
     this.lastAnnouncedPhase = phaseId;
-    this.announceStage(prev ?? 'OPEN', phaseId);
+    const announcement = this.announceStage(prev ?? 'OPEN', phaseId);
+    if (phaseId === 'INTRO') {
+      const epoch = this.turnEpoch;
+      void announcement?.then(() => {
+        if (epoch !== this.turnEpoch || this.disposed || this.phaseRef.openingIndex !== 0) return;
+        const now = Date.now();
+        this.phaseRef = { ...this.phaseRef, phaseStartedAt: now, openingStartedAt: now };
+        this.store.set({ phase: this.phaseRef });
+      });
+    }
     if (this.format === 'lgd') {
       if (phaseId === 'FREE_DISCUSSION') this.discussionStartedAt = Date.now();
       if (phaseId === 'FREE_DISCUSSION' || phaseId === 'SUMMARY') {
@@ -638,7 +694,11 @@ export class SessionController {
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     // 自我介绍由固定顺序和每人计时推进，禁止普通讨论调度抢占真人回合。
     if (this.format === 'lgd' && phase.id !== 'FREE_DISCUSSION' && phase.id !== 'SUMMARY') return;
-    if (!phase.allowSpeech || this.generating.size > 0) return;
+    if (this.snap.userSpeaking || !phase.allowSpeech) return;
+    if (this.generating.size > 0) {
+      this.scheduleNextTurn(AI_PLAYING_RETRY_MS);
+      return;
+    }
     if (this.aiVoicePlaying()) {
       this.scheduled = setTimeout(() => this.runScheduledTurn(), AI_PLAYING_RETRY_MS);
       return;
@@ -729,6 +789,12 @@ export class SessionController {
     this.onStageEnter('QA');
   }
 
+  private introduction(card: RoleCard): string | null {
+    const bg = card.background;
+    if (!bg) return null;
+    return `大家好，我是${card.name}，来自${bg.school}${bg.major}专业。我的实习经历是${bg.internship}。`;
+  }
+
   private triggerOpeningSpeaker(now: number): void {
     const index = this.phaseRef.openingIndex;
     const speaker = currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format);
@@ -747,7 +813,7 @@ export class SessionController {
 
   private canStartAiTurn(card: RoleCard, force?: boolean): boolean {
     if (this.finished || this.disposed || !card?.id) return false;
-    if (this.generating.has(card.id)) return false;
+    if (this.snap.micOn || this.snap.transcribing || this.generating.has(card.id)) return false;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     return phase.allowSpeech || Boolean(force);
   }
@@ -775,6 +841,12 @@ export class SessionController {
   }
 
   private async requestReply(card: RoleCard, speakerKind: SpeakerKind): Promise<SpokenReply> {
+    if (this.format === 'lgd' && speakerKind === 'candidate' &&
+        currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'INTRO') {
+      const content = this.introduction(card);
+      if (content) return { content, startedAt: Date.now(),
+        result: { content, emotion: 'neutral', target: null, stepfun_tts_instruction: null } };
+    }
     const reply = this.deps.generateReply ?? generateAIReply;
     const startedAt = Date.now();
     if (this.userTranscriptCompletedAt > 0) {
@@ -901,6 +973,12 @@ export class SessionController {
       this.handMicToUser();
       return;
     }
+    if (this.format === 'lgd' && currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'INTRO') {
+      if (!stale && currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === cardId) {
+        this.advancePhaseClock(Date.now(), true);
+      }
+      return;
+    }
     this.scheduleNextTurn();
   }
 
@@ -922,6 +1000,13 @@ export class SessionController {
       }),
     );
     this.noteUserSpoke(trimmed, sentAt, source);
+    this.bargedInAt = 0;
+    if (this.format === 'lgd' && currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'INTRO') {
+      if (currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user') {
+        this.advancePhaseClock(sentAt, true);
+      }
+      return;
+    }
     this.maybeAdvanceKeyPoint(trimmed);
     // Realtime final transcript arrives after the user has finished; don't wait a second time for transcript length.
     this.scheduleNextTurn(USER_REPLY_EXTRA_MIN_MS + Math.random() * USER_REPLY_EXTRA_SPAN_MS);
@@ -1221,6 +1306,7 @@ export class SessionController {
   }
 
   private aiVoicePlaying(): boolean {
+    if (this.voice?.isSpeaking()) return true;
     if (this.router) return this.router.isAIPlaying();
     return Boolean(this.realtime?.isAIPlaying());
   }

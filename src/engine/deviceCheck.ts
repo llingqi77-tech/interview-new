@@ -110,7 +110,7 @@ export function resolveDegradation(state: DeviceState): Degradation {
     voiceEnabled: true,
     cameraEnabled: cameraOk,
     visualScored: cameraOk,
-    inputMode: 'realtime',
+    inputMode: 'asr',
     degraded: !cameraOk,
     reason: cameraOk ? '' : '未开启摄像头，本场为纯语音模式',
   };

@@ -129,15 +129,13 @@ test('App：取消进房后迟到的 createSession 不得把导航切进空房�
   assert.ok(/restart[\s\S]{0,160}enterRunRef\.current \+= 1/.test(app), 'restart 未作废在途进房请求');
 });
 
-test('RoomStage / InterviewRoom：realtime 接管后退出录音态；打断与语音输入按钮分离', () => {
+test('RoomStage / InterviewRoom：默认关闭麦克风，点按抢话和结束', () => {
   const stage = read('src/components/RoomStage.tsx');
   const room = read('src/components/InterviewRoom.tsx');
-  assert.ok(
-    /snapshot\.realtimeStatus !== 'active'[\s\S]{0,200}setListening\(false\)/.test(stage),
-    'realtime 激活后 UI 仍停在录音态'
-  );
-  assert.ok(/onVoiceInput/.test(room), '语音输入按钮未与打断按钮分离');
-  assert.ok(/onClick=\{onVoiceInput\}/.test(room), '语音输入按钮仍复用 onBargeIn');
+  assert.ok(stage.includes('controller.toggleRecording()'));
+  assert.ok(!room.includes('onToggleMute'));
+  assert.ok(room.includes('抢话并发言') && room.includes('结束发言'));
+  assert.ok(/onClick=\{onVoiceInput\}/.test(room));
   assert.ok(/onTyping\?\.\(\)/.test(room), '文字输入未上报用户活动');
 });
 

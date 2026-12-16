@@ -13,7 +13,7 @@ import { phaseClock, useRoomNow } from './roomClock';
  * 顶部状态栏：阶段名 + 阶段进度条 + 倒计时 + 题目查看 + 结束
  * 实时字幕区：用户右侧「我」/ AI 左侧头像·姓名·情绪·时间，流式输出，思考中
  * 发言轨迹条：最近 50 次发言迷你轨迹 + 发言总数
- * 发言权提示 / 底部工具条（静音·摄像头·语音输入·打断·文字输入）/ 侧边栏
+ * 发言权提示 / 底部工具条（摄像头·按键发言·文字输入）/ 侧边栏
  */
 
 export interface RoomPhaseView {
@@ -60,12 +60,11 @@ export interface InterviewRoomProps {
   /** 实时识别中的半成品文本 */
   partialText?: string;
   onSend: (text: string) => void;
-  onBargeIn: () => void;
-  /** 语音输入按钮（开始/停止录音）；与「打断 AI」分开，避免误触发起 ASR */
+  transcribing?: boolean;
+  /** 语音输入按钮（开始/停止录音）；AI 正在发言时同一按钮先打断再录音 */
   onVoiceInput: () => void;
   /** 文字输入中的用户活动（取消“点名未回应”计时） */
   onTyping?: () => void;
-  onToggleMute: () => void;
   onToggleCamera: () => void;
   onToggleTextInput: () => void;
   onEnd: () => void;
@@ -190,11 +189,13 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
   const {
     format, phase, topic, keyPoints, messages, roles, interviewers,
     speakingRight, inputMode, thinking, streaming,
-    muted, cameraOn, textInputOpen, degraded, speakingId, canSkipAiIntro, listening, partialText,
-    onSend, onBargeIn, onVoiceInput, onTyping, onToggleMute, onToggleCamera, onToggleTextInput, onEnd, onViewTopic, onSkipAiIntro,
+    transcribing, cameraOn, textInputOpen, degraded, speakingId, canSkipAiIntro, listening, partialText,
+    onSend, onVoiceInput, onTyping, onToggleCamera, onToggleTextInput, onEnd, onViewTopic, onSkipAiIntro,
     onSkipReading,
   } = props;
   const opening = phase.opening ?? null;
+  const locked = transcribing || phase.id === 'OPENING' || (opening && !opening.isUser && !opening.allDone);
+  const interrupting = Boolean(speakingId || thinking || streaming || speakingRight.canBargeIn);
   const [draft, setDraft] = React.useState('');
   const [mobilePanelOpen, setMobilePanelOpen] = React.useState(false);
   /** 发言高亮：优先用显式 speakingId，否则按发言权提示里的名字反查 */
@@ -358,16 +359,17 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
 
 
           <div className="room-speaking text-xs text-muted" data-testid="speaking-right" data-kind={speakingRight.kind}>
-            {speakingRight.label}
+            {transcribing ? '正在转写…' : listening ? '正在录音，点击结束发言后提交' :
+              opening && !opening.allDone ? (opening.isUser ? '请你先自我介绍' : `${opening.speakerName} 正在自我介绍`) : speakingRight.label}
           </div>
 
-          {listening && partialText && (
+          {partialText && (
             <div className="glass-chip text-xs text-info px-3 py-1.5" data-testid="asr-partial">
-              识别中：{partialText}
+              {partialText}
             </div>
           )}
 
-          {textInputOpen && (
+          {textInputOpen && !locked && !listening && (
             <div className="flex gap-2">
               <input
                 value={draft}
@@ -393,22 +395,16 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
           <div className="room-toolbar glass-panel px-2 md:px-3 py-2 flex flex-wrap items-center gap-1.5 md:gap-2">
             <button
               type="button"
-              onClick={onToggleMute}
-              data-active={muted}
-              className="glass-btn-ghost text-xs md:text-xs px-2 md:px-3 py-1.5 whitespace-nowrap"
-            >
-              {muted ? '取消静音' : '静音'}
-            </button>
-            <button
-              type="button"
               onClick={onToggleCamera}
               data-active={cameraOn}
               className="glass-btn-ghost text-xs md:text-xs px-2 md:px-3 py-1.5 whitespace-nowrap"
             >
               {cameraOn ? '关闭摄像头' : '打开摄像头'}
             </button>
-            <button
+            {inputMode !== 'text' && <button
               type="button"
+              disabled={Boolean(locked)}
+              aria-pressed={Boolean(listening)}
               onClick={onVoiceInput}
               data-listening={listening ? 'true' : 'false'}
               className={`text-xs md:text-xs px-3 md:px-4 py-1.5 whitespace-nowrap ${
@@ -416,24 +412,18 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
               }`}
               title={INPUT_MODE_LABELS[inputMode]}
             >
-              {listening ? '停止录音' : '语音输入'}
-            </button>
+              {transcribing ? '转写中…' : listening ? '结束发言' : interrupting && !locked ? '抢话并发言' : '开始发言'}
+            </button>}
             <button
               type="button"
-              onClick={onBargeIn}
-              className="glass-btn-ghost text-xs md:text-xs px-2 md:px-3 py-1.5 whitespace-nowrap"
-            >
-              打断 AI
-            </button>
-            <button
-              type="button"
+              disabled={Boolean(locked || listening)}
               onClick={onToggleTextInput}
               data-active={textInputOpen}
               className="glass-btn-ghost text-xs md:text-xs px-2 md:px-3 py-1.5 whitespace-nowrap"
             >
               文字输入
             </button>
-            <span className="hidden md:inline text-xs text-muted ml-auto">{INPUT_MODE_LABELS[inputMode]}</span>
+
           </div>
         </div>
 

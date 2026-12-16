@@ -9,14 +9,14 @@ export const INPUT_MODE_CHAIN: InputMode[] = ['realtime', 'asr', 'webspeech', 't
 
 export const INPUT_MODE_LABELS: Record<InputMode, string> = {
   realtime: '实时全双工语音（免按键）',
-  asr: '按键说话（StepFun ASR）',
+  asr: '点击开始，再次点击结束并提交',
   webspeech: '浏览器语音识别',
   text: '文字输入',
 };
 
 export const INPUT_MODE_HINTS: Record<InputMode, string> = {
   realtime: '直接说话即可，无需按键',
-  asr: '按住麦克风说话，松开提交',
+  asr: '键盘输入，回车发送',
   webspeech: '使用浏览器内置语音识别',
   text: '键盘输入，回车发送',
 };

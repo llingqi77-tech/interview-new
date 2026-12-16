@@ -220,7 +220,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           python3 - <<'PY'
-          import json, os, ssl, urllib.request, subprocess
+          import time, json, os, ssl, urllib.request, subprocess
           lines = [
               '大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，最后 5 分钟总结陈词。',
               '下面进入自我介绍环节，每人 1 分钟，请先由你开始。',
@@ -245,8 +245,19 @@ jobs:
                               if data.get('encoding') == 'encoded':
                                   subprocess.run(['ffmpeg','-v','error','-i','pipe:0','-f','null','-'], input=audio, check=True)
               print(f'host_line={index} audio_chunks={audio_chunks} audio_bytes={audio_bytes} decode=passed')
+              started = time.monotonic()
+              with urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=30) as cached:
+                  if cached.headers.get("X-Host-Audio") == "hit": assert cached.read().decode() == body
+                  print(f'host_line={index} cache={cached.headers.get("X-Host-Audio")} elapsed_ms={round(1000*(time.monotonic()-started))}')
               if not audio_bytes:
                   raise RuntimeError(f'主持词 {index} 未返回音频，不能以字幕或 HTTP 200 判定播报成功')
+          clip = subprocess.check_output(['ffmpeg','-v','error','-i','pipe:0','-ac','1','-ar','16000','-c:a','libopus','-f','webm','pipe:1'],input=audio)
+          req = urllib.request.Request(os.environ['VOICE_CHECK_URL'].rstrip('/') + '/api/asr',
+              data=json.dumps({'audio':base64.b64encode(clip).decode()}).encode(),headers={'Content-Type':'application/json'})
+          with urllib.request.urlopen(req,context=ssl._create_unverified_context(),timeout=35) as response:
+              transcript = response.read().decode()
+              assert '自我介绍' in transcript, 'WebM recording failed transcription'
+              print('manual_webm_asr=passed')
           PY
 
       - name: 失败时拉取线上日志

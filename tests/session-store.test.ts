@@ -63,7 +63,7 @@ test('真人介绍后普通调度不得越过固定介绍顺序派AI发言', asy
     c.scheduleNextTurn(0);
     await sleep(50);
     assert.equal(replies, 0);
-    assert.equal(c.store.getSnapshot().phase.openingIndex, 0);
+    assert.equal(c.store.getSnapshot().phase.openingIndex, 1);
   } finally { c.dispose(); }
 });
 
@@ -197,7 +197,8 @@ test('AI 发言（注入 LLM）：落消息归属 ai:<cardId>/llm，speak_grant 
 test('onUserVadStart：AI 活动中同步停生成态 + 推 interrupt(user_barge_in_realtime) + 12 秒内不触发 AI', async () => {
   const c = new SessionController(makeDeps());
   c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
-  // 打断上下文：有挂起的 AI 调度（AI 即将接话）
+  // 仅排队等待的回合不算打断，需有实际说话的 AI
+  c.store.set({speakingCharId: cards[0].id});
   c.scheduleNextTurn(5000);
   c.onUserVadStart();
   // 同步断言（同一调用栈）：userSpeaking 置位、interrupt 事件落库、挂起调度被取消
@@ -358,4 +359,56 @@ test('主持 TTS 未结束时停留开场，结束后才给真人完整60秒', a
     assert.equal(state.openingIndex, 0);
     assert.ok(state.openingStartedAt >= endedAt);
   } finally { c.dispose(); }
+});
+
+test('群面真人提交后依次播放三段资料介绍，播完即进入审题', async t => {
+  const { generateCandidates } = await import('../src/data/roleCards.ts');
+  const roles = generateCandidates({company:'公司', jobTitle:'产品经理', seed:42});
+  const played: string[] = [];
+  const prepared: string[] = [];
+  t.mock.method(VoiceService.prototype, 'prepareIntro', (text: string) => { prepared.push(text); });
+  t.mock.method(VoiceService.prototype, 'speak', async (text: string) => { played.push(text); });
+  const c = new SessionController(makeDeps({ roles }));
+  try {
+    c.init();
+    c.announceOpening();
+    await sleep(20);
+    assert.equal(played.length,2);
+    assert.equal(prepared.length,3);
+    c.sendTextMessage('我的自我介绍');
+    await sleep(1200);
+    assert.deepEqual(played.slice(2,5),prepared);
+    roles.forEach((r,i)=>assert.ok(prepared[i].includes(r.background!.school)));
+    assert.equal(c.store.getSnapshot().phase.phaseIndex,2);
+  } finally { c.dispose(); }
+});
+
+test('进房不开麦，点按打断 AI 后停顿不提交，结束只发一次', async t => {
+  let starts=0, stopped=0, interrupted=0;
+  t.mock.method(VoiceService.prototype,'startAsr', async (_partial: unknown, final: (s:string)=>void) => {
+    starts++;
+    final('前半句');
+  });
+  t.mock.method(VoiceService.prototype,'isListening',()=>true);
+  t.mock.method(VoiceService.prototype,'stopAsr',async ()=>{ stopped++; return '前半句后半句'; });
+  t.mock.method(VoiceService.prototype,'bargeIn',()=>{interrupted++;});
+  const c=new SessionController(makeDeps());
+  try {
+    c.init();
+    c.forcePhaseForTest({...FREE_DISCUSSION,phaseStartedAt:Date.now()});
+    assert.equal(c.store.getSnapshot().realtimeStatus,'off');
+    assert.equal(starts,0);
+    c.store.set({speakingCharId:cards[0].id});
+    await c.toggleRecording();
+    assert.equal(interrupted,1);
+    assert.equal(starts,1);
+    c.scheduleNextTurn(0);
+    await sleep(100);
+    assert.equal(c.store.getSnapshot().micOn,true);
+    assert.equal(c.store.getSnapshot().messages.length,0);
+    await Promise.all([c.toggleRecording(),c.toggleRecording()]);
+    assert.equal(stopped,1);
+    assert.equal(c.store.getSnapshot().micOn,false);
+    assert.deepEqual(c.store.getSnapshot().messages.map(m=>m.content),['前半句后半句']);
+  } finally {c.dispose();}
 });

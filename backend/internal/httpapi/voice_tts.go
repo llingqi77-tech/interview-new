@@ -9,12 +9,29 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"interview/backend/internal/httpx"
 	"interview/backend/internal/stepfun"
 )
 
 const openAINextSpeechEndpoint = "https://api.openai-next.com/v1/audio/speech"
+
+// Only cache the two public scripts, never candidate or user content.
+const hostWelcome = "大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，最后 5 分钟总结陈词。"
+const hostInvite = "下面进入自我介绍环节，每人 1 分钟，请先由你开始。"
+
+type hostAudioCache struct {
+	mu    sync.RWMutex
+	clips map[string][]byte
+}
+
+func sendEncodedAudio(w http.ResponseWriter, audio []byte) {
+	sse := httpx.NewSSEWriter(w)
+	sse.Send("delta", map[string]any{"audio": base64.StdEncoding.EncodeToString(audio), "encoding": "encoded"})
+	sse.Send("done", map[string]any{})
+	sse.Close()
+}
 
 func (s *Server) handleTTSToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -94,6 +111,17 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 		"response_format": "pcm", "speed": rate, "stream_format": "sse",
 	}
 	raw, _ := json.Marshal(upstream)
+	cacheable := rate == 1 && (text == hostWelcome || text == hostInvite)
+	if cacheable {
+		s.hostAudio.mu.RLock()
+		clip := s.hostAudio.clips[string(raw)]
+		s.hostAudio.mu.RUnlock()
+		if len(clip) > 0 {
+			w.Header().Set("X-Host-Audio", "hit")
+			sendEncodedAudio(w, clip)
+			return
+		}
+	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, ttsEndpoint, bytes.NewReader(raw))
 	if err != nil {
 		httpx.JSON(w, 502, map[string]any{"error": "TTS_UPSTREAM_UNREACHABLE", "message": err.Error()})
@@ -125,10 +153,15 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 			httpx.Err(w, 502, "语音上游未返回有效音频或超过大小限制")
 			return
 		}
-		sse := httpx.NewSSEWriter(w)
-		sse.Send("delta", map[string]any{"audio": base64.StdEncoding.EncodeToString(audio), "encoding": "encoded"})
-		sse.Send("done", map[string]any{})
-		sse.Close()
+		if cacheable {
+			s.hostAudio.mu.Lock()
+			if s.hostAudio.clips == nil || len(s.hostAudio.clips) >= 2 {
+				s.hostAudio.clips = make(map[string][]byte)
+			}
+			s.hostAudio.clips[string(raw)] = audio
+			s.hostAudio.mu.Unlock()
+		}
+		sendEncodedAudio(w, audio)
 		return
 	}
 	if !strings.Contains(contentType, "text/event-stream") &&

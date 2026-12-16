@@ -28,10 +28,33 @@ export interface SpeakOptions {
   instruction?: string | null;
 }
 
+import { LGD_SCRIPTS } from '../engine/phaseScripts.ts';
 import { arrayBufferToBase64 } from './binary.ts';
 import { readSseStream } from './sse.ts';
 
 
+
+function requestAudio(text: string, opts: SpeakOptions, signal?: AbortSignal) {
+  return fetch('/api/tts', {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice_id: opts.voiceId, rate: opts.rate ?? 1,
+      ...(opts.instruction ? { instruction: opts.instruction } : {}) }),
+  });
+}
+
+// Only public scripts survive room changes. Candidate recordings stay in one session.
+const openingAudio = new Map<string, Promise<ArrayBuffer | null>>();
+export function preloadOpening() {
+  for (const key of ['open->opening', 'opening->intro']) {
+    const text = LGD_SCRIPTS[key];
+    if (openingAudio.has(text)) continue;
+    const clip = requestAudio(text, { voiceId: 'elegantgentle-female' }, AbortSignal.timeout(30000))
+      .then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
+    openingAudio.set(text, clip);
+    void clip.then(data => { if (!data) openingAudio.delete(text); });
+  }
+}
 
 function detectWebSpeech(): boolean {
   return typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
@@ -140,10 +163,14 @@ export class VoiceService {
   }
 
   private async probeCapabilities(): Promise<VoiceCapabilities> {
-    // ASR 凭证探测
+    await Promise.all([this.probeInput(), this.probeOutput()]);
+    return this.caps;
+  }
+
+  private async probeInput() {
     if (this.inputMode === 'stepfun-asr') {
       try {
-        const res = await fetch('/api/asr-token', { method: 'POST' });
+        const res = await fetch('/api/asr-token', { method: 'POST', signal: AbortSignal.timeout(4000) });
         if (!res.ok) {
           this.setInputMode(this.caps.hasWebSpeech ? 'webspeech' : 'text');
         }
@@ -151,10 +178,12 @@ export class VoiceService {
         this.setInputMode(this.caps.hasWebSpeech ? 'webspeech' : 'text');
       }
     }
-    // TTS 凭证探测
+  }
+
+  private async probeOutput() {
     if (this.outputMode === 'qwen-tts') {
       try {
-        const res = await fetch('/api/tts-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const res = await fetch('/api/tts-token', { method: 'POST', signal: AbortSignal.timeout(4000), headers: { 'Content-Type': 'application/json' }, body: '{}' });
         if (!res.ok) {
           this.setOutputMode(this.caps.hasSpeechSynthesis ? 'webspeech-tts' : 'text-only');
         }
@@ -220,8 +249,8 @@ export class VoiceService {
       }
       this.mediaStream = stream;
       this.audioChunks = [];
-      // 容器选择：优先 ogg/opus（StepFun 原生支持）；webm 时 format 置空由上游嗅探
-      const candidates = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm'];
+      // 优先使用浏览器原生 WebM/Opus，Safari 可用 MP4。
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
       let mime = '';
       if (typeof MediaRecorder.isTypeSupported === 'function') {
         mime = candidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
@@ -233,7 +262,11 @@ export class VoiceService {
         if (e.data.size > 0) this.audioChunks.push(e.data);
       };
       this.mediaRecorder.start(250);
+      this.listening = true;
     } catch {
+      if (generation !== this.asrGeneration) return;
+      this.mediaStream?.getTracks().forEach(t => t.stop());
+      this.mediaStream = null;
       // 无麦克风权限 → 降级
       const degradedMode: InputMode = this.caps.hasWebSpeech ? 'webspeech' : 'text';
       this.setInputMode(degradedMode);
@@ -282,8 +315,15 @@ export class VoiceService {
   /** 停止语音识别；StepFun 路径在此提交音频并返回最终转写 */
   async stopAsr(): Promise<string> {
     const generation = this.asrGeneration;
+    this.listening = false;
     if (this.inputMode === 'webspeech' && this.recognition) {
-      this.recognition.stop();
+      const rec = this.recognition;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 1500);
+        rec.onend = () => { clearTimeout(timer); resolve(); };
+        rec.stop();
+      });
+      this.cancelAsr();
       return '';
     }
     if (this.inputMode !== 'stepfun-asr' || !this.mediaRecorder) {
@@ -308,7 +348,7 @@ export class VoiceService {
     try {
       return await this.submitAsr(blob);
     } catch (err) {
-      console.error('StepFun ASR 失败，降级为文字输入:', err);
+      console.error('录音转写失败:', err);
       return '';
     }
   }
@@ -317,6 +357,7 @@ export class VoiceService {
     // /api/asr 服务端代理（C9：前端不持 key）：base64 音频 → SSE 增量/最终转写
     const base64 = arrayBufferToBase64(await blob.arrayBuffer());
     const res = await fetch('/api/asr', {
+      signal: AbortSignal.timeout(30000),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ audio: base64, format: this.asrFormat }),
@@ -384,7 +425,7 @@ export class VoiceService {
     // 若 init 已在探测中，先等它完成再播报：否则首次播报会用未验证的默认输出模式，
     // TTS 探活失败时第一段音频被静默丢弃，表现为「开场语没声、直接跳过」。
     const requestId = ++this.playbackRequestId;
-    if (this.initPromise) await this.initPromise;
+    if (this.initPromise && !openingAudio.has(text)) await this.initPromise;
     if (requestId !== this.playbackRequestId) return;
     const chunks = splitForQwenTts(text, 520);
     for (const chunk of chunks) {
@@ -394,6 +435,16 @@ export class VoiceService {
       if (requestId !== this.playbackRequestId) return;
       if (this.outputMode === 'text-only') return;
     }
+  }
+
+  private prepared = new Map<string, Promise<Response | null>>();
+  private preloadAbort = new AbortController();
+
+  prepareIntro(text: string, opts: SpeakOptions) {
+    if (this.outputMode !== 'qwen-tts' || this.prepared.has(text)) return;
+    const signal = AbortSignal.any([this.preloadAbort.signal, AbortSignal.timeout(35000)]);
+    this.prepared.set(text, requestAudio(text, opts, signal)
+      .then(async r => r.ok ? new Response(await r.arrayBuffer()) : null).catch(() => null));
   }
 
   private async speakChunk(text: string, opts: SpeakOptions): Promise<void> {
@@ -414,16 +465,13 @@ export class VoiceService {
       this.nextStartTime = this.audioCtx.currentTime;
 
       // /api/tts 服务端代理（C9：前端不持 key）：PCM 24kHz s16le base64 SSE 流
-      const res = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          voice_id: opts.voiceId,
-          rate: opts.rate ?? 1,
-          ...(opts.instruction ? { instruction: opts.instruction } : {}),
-        }),
-      });
+      const ready = this.prepared.get(text);
+      this.prepared.delete(text);
+      const host = openingAudio.get(text);
+      const data = host ? await host : null;
+      const cached = data ? new Response(data) : ready ? await ready : null;
+      if (this.speechChain !== generation) { stale = true; return; }
+      const res = cached ?? await requestAudio(text, opts, AbortSignal.timeout(ready ? 10000 : 45000));
       if (!res.ok || !res.body) {
         const details = await res.text().catch(() => '');
         throw new Error(`Qwen TTS 代理失败: ${res.status}${details ? ` ${details.slice(0, 240)}` : ''}`);
@@ -647,6 +695,9 @@ export class VoiceService {
 
   /** 释放资源 */
   dispose(): void {
+    this.preloadAbort.abort();
+    this.prepared.clear();
+    this.playbackRequestId++;
     this.cancelAsr();
     this.stopPlayback();
     if (this.recognition) {
