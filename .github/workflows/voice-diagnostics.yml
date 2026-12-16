@@ -35,4 +35,14 @@ jobs:
                   subprocess.run(['ffmpeg','-v','error','-i','pipe:0','-f','null','-'],input=audio,check=True)
               assert total > 0
               print(f'host_line={index} audio_bytes={total} decode=passed')
+          for fmt in ['webm', 'ogg', 'wav']:
+              clip = subprocess.check_output(['ffmpeg','-v','error','-i','pipe:0','-ac','1','-ar','16000','-c:a','pcm_s16le' if fmt=='wav' else 'libopus','-f',fmt,'pipe:1'],input=audio)
+              req = urllib.request.Request('https://groupinterview.online:8443/api/asr',
+                  data=json.dumps({'audio':base64.b64encode(clip).decode(),'format':{} if fmt=='webm' else {'type':fmt}}).encode(),
+                  headers={'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(req,context=ssl._create_unverified_context(),timeout=60) as res:
+                      print(fmt,res.read().decode()[-300:])
+              except urllib.error.HTTPError as e:
+                  print(fmt,e.code,e.read().decode()[:250])
           PY
