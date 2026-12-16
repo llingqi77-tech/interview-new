@@ -35,4 +35,16 @@ jobs:
                   subprocess.run(['ffmpeg','-v','error','-i','pipe:0','-f','null','-'],input=audio,check=True)
               assert total > 0
               print(f'host_line={index} audio_bytes={total} decode=passed')
+          for fmt in ['wav','mp4']:
+              out='/tmp/intro.'+fmt
+              subprocess.run(['ffmpeg','-v','error','-y','-i','pipe:0','-ac','1','-ar','16000',out],input=audio,check=True)
+              clip=open(out,'rb').read()
+              req=urllib.request.Request('https://groupinterview.online:8443/api/asr', data=json.dumps({'audio':base64.b64encode(clip).decode()}).encode(),headers={'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(req,context=ssl._create_unverified_context(),timeout=35) as response:
+                      transcript=response.read().decode()
+                      print('asr',fmt,transcript[:125])
+                      if '自我介绍' in transcript: break
+              except urllib.error.HTTPError as err: print('asr',fmt,err.code,err.read()[:100])
+          else: raise RuntimeError('No recording format passed')
           PY
