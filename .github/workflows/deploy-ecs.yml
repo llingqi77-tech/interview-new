@@ -212,6 +212,38 @@ jobs:
           ssh ecs "$APP_DIR/deploy.sh \$(cat $APP_DIR/.previous_image) rollback"
           exit 1
 
+      - name: 核验主持开场语音
+        if: vars.PUBLIC_URL != ''
+        env:
+          VOICE_CHECK_URL: ${{ vars.PUBLIC_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, ssl, urllib.request
+          lines = [
+              '大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，最后 5 分钟总结陈词。',
+              '下面进入自我介绍环节，每人 1 分钟，请先由你开始。',
+          ]
+          for index, text in enumerate(lines, 1):
+              request = urllib.request.Request(os.environ['VOICE_CHECK_URL'].rstrip('/') + '/api/tts',
+                  data=json.dumps({'text': text, 'voice_id': 'elegantgentle-female', 'rate': 1}).encode(),
+                  headers={'Content-Type': 'application/json'})
+              with urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=90) as response:
+                  body = response.read().decode()
+              audio_chunks = 0
+              audio_bytes = 0
+              import base64
+              for block in body.split('\n\n'):
+                  for line in block.splitlines():
+                      if line.startswith('data: '):
+                          data = json.loads(line[6:])
+                          if data.get('audio'):
+                              audio_chunks += 1
+                              audio_bytes += len(base64.b64decode(data['audio']))
+              print(f'host_line={index} audio_chunks={audio_chunks} pcm_bytes={audio_bytes}')
+              if not audio_bytes:
+                  raise RuntimeError(f'主持词 {index} 未返回音频，不能以字幕或 HTTP 200 判定播报成功')
+          PY
+
       - name: 失败时拉取线上日志
         if: failure()
         run: |

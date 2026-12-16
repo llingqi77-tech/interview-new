@@ -411,10 +411,15 @@ export class SessionController {
     const first = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     this.stageEnterAnnounced.add(first.id);
     this.lastAnnouncedPhase = first.id;
+    const openingVoice = this.voice;
+    const openingEpoch = this.turnEpoch;
     const spoken = this.announceStage('OPEN', first.id);
     // 开场语阶段不设倒计时：主持人说完开场语即进入自我介绍
     if (this.format === 'lgd' && first.id === 'OPENING') {
-      void Promise.resolve(spoken).then(() => this.advanceFromOpening());
+      void Promise.resolve(spoken).then(() => {
+        if (this.voice !== openingVoice || this.turnEpoch !== openingEpoch || this.disposed) return;
+        this.advanceFromOpening();
+      });
     }
   }
 

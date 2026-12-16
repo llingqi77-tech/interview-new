@@ -313,6 +313,27 @@ test('主持开场结束后才启动真人自我介绍计时，开场调用幂�
 });
 
 
+test('重新挂载后旧开场取消完成不得跳过或打断新开场', async (t) => {
+  const finishes: Array<() => void> = [];
+  t.mock.method(VoiceService.prototype, 'speak', () => new Promise<void>((resolve) => finishes.push(resolve)));
+  const c = new SessionController(makeDeps({ createRealtimeClient: async () => { throw new Error('offline test'); } }));
+  try {
+    c.init();
+    c.announceOpening();
+    c.dispose();
+    c.init();
+    c.announceOpening();
+    assert.equal(finishes.length, 2);
+    finishes[0]();
+    await sleep(10);
+    assert.equal(c.store.getSnapshot().phase.phaseIndex, 0, '旧开场结束回调不得推进新会话');
+    assert.equal(finishes.length, 2, '不得用介绍邀请覆盖仍在播报的新开场');
+    finishes[1]();
+    await sleep(10);
+    assert.equal(c.store.getSnapshot().phase.phaseIndex, 1);
+  } finally { c.dispose(); }
+});
+
 test('主持 TTS 未结束时停留开场，结束后才给真人完整60秒', async (t) => {
   let finishSpeech!: () => void;
   let calls = 0;
