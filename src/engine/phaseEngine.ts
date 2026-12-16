@@ -46,7 +46,7 @@ export const LGD_PHASES: PhaseDef[] = [
     promptPhase: '自我介绍阶段',
     durationMs: 4 * 60 * 1000,
     allowSpeech: true,
-    description: '每人 1 分钟，先由真人开始，可一键跳过 AI 候选人。',
+    description: '你先开始，每人最多 1 分钟。结束发言后轮到下一位。',
   },
   {
     id: 'READING',

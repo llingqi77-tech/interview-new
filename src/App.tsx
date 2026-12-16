@@ -33,7 +33,7 @@ const App: React.FC = () => {
   const [consent, setConsent] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [inputMode, setInputMode] = useState<InputMode>('realtime');
+  const [inputMode, setInputMode] = useState<InputMode>('asr');
   const [degradedReason, setDegradedReason] = useState<string | undefined>(undefined);
   const [dbAvailable, setDbAvailable] = useState(true);
 
@@ -80,7 +80,7 @@ const App: React.FC = () => {
     setConsent(result.consentSaveTranscript);
     setCameraEnabled(result.cameraEnabled);
     setFacingMode(result.facingMode);
-    setInputMode(result.inputMode ?? 'realtime');
+    setInputMode(result.inputMode ?? 'asr');
     setDegradedReason(result.degradedReason);
 
     const session = await createSession({

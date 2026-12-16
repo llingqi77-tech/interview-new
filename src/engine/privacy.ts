@@ -22,8 +22,8 @@ export const PRIVACY = {
   /** 第三方 API 分工 */
   thirdParties: [
     { name: 'DeepSeek', scope: '题目生成、角色发言、面后分析等文本任务', credential: 'API 密钥仅保存在服务端' },
-    { name: 'StepFun', scope: 'ASR 语音识别、Realtime 全双工语音', credential: '凭证由服务端短时签发' },
-    { name: 'OpenAI Next（Qwen3 TTS）', scope: '角色播报文本与合成音频', credential: 'API 密钥仅保存在服务端' },
+    { name: 'StepFun', scope: '未配置 OpenAI Next 时提供 ASR 语音识别', credential: '凭证由服务端短时签发' },
+    { name: 'OpenAI Next', scope: 'Whisper 录音转写与 Qwen3 TTS 角色语音合成', credential: 'API 密钥仅保存在服务端' },
   ] as ThirdParty[],
   /** 用途 */
   purpose: ['仅用于生成本次面后评估报告', '产品改进分析'],
