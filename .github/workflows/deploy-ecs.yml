@@ -217,6 +217,8 @@ jobs:
         env:
           VOICE_CHECK_URL: ${{ vars.PUBLIC_URL }}
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
           python3 - <<'PY'
           import json, os, ssl, urllib.request, subprocess
           lines = [

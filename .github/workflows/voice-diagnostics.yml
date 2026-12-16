@@ -9,48 +9,30 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Compare gateway speech formats
-        env:
-          VOICE_PROBE_KEY: ${{ secrets.OPENAI_NEXT_API_KEY }}
+      - name: Install audio decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Verify both actual host announcements
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
-          key = os.environ['VOICE_PROBE_KEY']
-          if not key:
-              raise RuntimeError('Voice credential not configured in Actions')
-          import ssl
-          config_request = urllib.request.Request('https://groupinterview.online:8443/api/tts-token', data=b'{}', headers={'Content-Type':'application/json'})
-          with urllib.request.urlopen(config_request, context=ssl._create_unverified_context(), timeout=30) as response:
-              config = json.load(response)
-          print('production_model=',config.get('model'),'production_voice=',config.get('voice_id'))
-          for mode, accept, speed in [('sse',False,True),('sse',True,False),('sse',False,False)]:
-              payload = {'model':config['model'],'input':'你好，欢迎参加面试。','voice':config['voice_id'],'response_format':'pcm'}
-              if speed: payload['speed'] = 1
-              if mode: payload['stream_format'] = mode
-              print('accept=',accept,'speed=',speed)
-              headers = {'Content-Type':'application/json','Authorization':'Bearer '+key,'User-Agent':'Go-http-client/1.1'}
-              if accept: headers['Accept'] = 'text/event-stream, audio/pcm, application/octet-stream'
-              request = urllib.request.Request('https://api.openai-next.com/v1/audio/speech',
-                  data=json.dumps(payload).encode(), headers=headers)
-              try:
-                  with urllib.request.urlopen(request, timeout=60) as response:
-                      body = response.read()
-                      print('format=',mode,'status=',response.status,'content_type=',response.headers.get('Content-Type'),'bytes=',len(body))
-              except urllib.error.HTTPError as error:
-                  print('format=',mode,'status=',error.code,'error=',error.read(1200).decode(errors='replace').replace(key,'[redacted]'))
-          PY
-      - name: Inspect public TTS response
-        run: |
-          python3 - <<'PY'
-          import json, ssl, urllib.request, urllib.error
-          request = urllib.request.Request('https://groupinterview.online:8443/api/tts',
-              data=json.dumps({'text':'下面进入自我介绍环节，每人一分钟，请先由你开始。'}).encode(),
-              headers={'Content-Type':'application/json'})
-          try:
+          import json, ssl, urllib.request, base64, subprocess
+          lines = [
+              '大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，最后 5 分钟总结陈词。',
+              '下面进入自我介绍环节，每人 1 分钟，请先由你开始。',
+          ]
+          for index, text in enumerate(lines, 1):
+              request = urllib.request.Request('https://groupinterview.online:8443/api/tts',
+                  data=json.dumps({'text':text,'voice_id':'elegantgentle-female','rate':1}).encode(),
+                  headers={'Content-Type':'application/json'})
               with urllib.request.urlopen(request, context=ssl._create_unverified_context(), timeout=90) as response:
-                  print('status=',response.status, 'response_bytes=',len(response.read()))
-          except urllib.error.HTTPError as error:
-              print('status=',error.code)
-              print(error.read(4000).decode())
-              raise
+                  body = response.read().decode()
+              total = 0
+              for line in body.splitlines():
+                  if not line.startswith('data: '): continue
+                  data = json.loads(line[6:])
+                  if not data.get('audio'): continue
+                  audio = base64.b64decode(data['audio'])
+                  total += len(audio)
+                  subprocess.run(['ffmpeg','-v','error','-i','pipe:0','-f','null','-'],input=audio,check=True)
+              assert total > 0
+              print(f'host_line={index} audio_bytes={total} decode=passed')
           PY
