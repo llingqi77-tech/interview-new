@@ -252,12 +252,20 @@ jobs:
               if not audio_bytes:
                   raise RuntimeError(f'主持词 {index} 未返回音频，不能以字幕或 HTTP 200 判定播报成功')
           clip = subprocess.check_output(['ffmpeg','-v','error','-i','pipe:0','-ac','1','-ar','16000','-c:a','libopus','-f','webm','pipe:1'],input=audio)
-          req = urllib.request.Request(os.environ['VOICE_CHECK_URL'].rstrip('/') + '/api/asr',
-              data=json.dumps({'audio':base64.b64encode(clip).decode()}).encode(),headers={'Content-Type':'application/json'})
-          with urllib.request.urlopen(req,context=ssl._create_unverified_context(),timeout=35) as response:
-              transcript = response.read().decode()
-              assert '自我介绍' in transcript, 'WebM recording failed transcription'
-              print('manual_webm_asr=passed')
+          for fmt in ['webm','wav']:
+              if fmt == 'wav':
+                  subprocess.run(['ffmpeg','-v','error','-y','-i','pipe:0','-ac','1','-ar','16000','/tmp/voice.wav'],input=clip,check=True)
+                  clip = open('/tmp/voice.wav','rb').read()
+              req = urllib.request.Request(os.environ['VOICE_CHECK_URL'].rstrip('/') + '/api/asr',
+                  data=json.dumps({'audio':base64.b64encode(clip).decode()}).encode(),headers={'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(req,context=ssl._create_unverified_context(),timeout=35) as response:
+                      transcript = response.read().decode()
+                      assert '自我介绍' in transcript, 'Recording failed transcription'
+                      print(f'manual_asr=passed format={fmt}')
+                      break
+              except urllib.error.HTTPError as err:
+                  if fmt != 'webm' or err.code != 502: raise
           PY
 
       - name: 失败时拉取线上日志

@@ -56,6 +56,29 @@ export function preloadOpening() {
   }
 }
 
+// Retry failed compressed recordings as mono PCM16 WAV. Keep clips in memory only.
+export function monoWav(samples: Float32Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const tag = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(at + i, text.charCodeAt(i));
+  };
+  tag(0, 'RIFF');
+  view.setUint32(4, buffer.byteLength - 8, true);
+  tag(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true);
+  view.setUint32(28, 32000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+  samples.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, v * 32768)), true));
+  return buffer;
+}
+
 function detectWebSpeech(): boolean {
   return typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 }
@@ -355,13 +378,22 @@ export class VoiceService {
 
   private async submitAsr(blob: Blob): Promise<string> {
     // /api/asr 服务端代理（C9：前端不持 key）：base64 音频 → SSE 增量/最终转写
-    const base64 = arrayBufferToBase64(await blob.arrayBuffer());
-    const res = await fetch('/api/asr', {
+    const generation = this.asrGeneration;
+    const upload = (bytes: ArrayBuffer, format: Record<string, unknown>) => fetch('/api/asr', {
       signal: AbortSignal.timeout(30000),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ audio: base64, format: this.asrFormat }),
+      body: JSON.stringify({ audio: arrayBufferToBase64(bytes), format }),
     });
+    const bytes = await blob.arrayBuffer();
+    if (generation !== this.asrGeneration) return '';
+    let res = await upload(bytes, this.asrFormat);
+    if (res.status === 502 && generation === this.asrGeneration && typeof OfflineAudioContext !== 'undefined') {
+      const offline = new OfflineAudioContext(1, 1, 16000);
+      const decoded = await offline.decodeAudioData(bytes);
+      if (generation !== this.asrGeneration) return '';
+      if (decoded.duration <= 300) res = await upload(monoWav(decoded.getChannelData(0)), { type: 'wav' });
+    }
     if (!res.ok || !res.body) throw new Error(`ASR 代理失败: ${res.status}`);
 
     let finalText = '';

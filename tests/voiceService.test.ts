@@ -465,3 +465,25 @@ test('TC-04/webspeech: barge-in 掐断兜底 TTS 链（cancel 触发 onend 后�
     delete (globalThis as any).SpeechSynthesisUtterance;
   }
 });
+
+test('WebM 转写遇到 502 后，同一段录音转成 16k WAV 重试一次', async () => {
+  let calls = 0;
+  const prev = globalThis.OfflineAudioContext;
+  (globalThis as any).OfflineAudioContext = class {
+    async decodeAudioData() { return {duration:1, getChannelData:()=>new Float32Array([0,-1,1])}; }
+  };
+  globalThis.fetch = async (_url, init) => {
+    if (++calls === 1) return new Response('',{status:502});
+    const data = Buffer.from(JSON.parse(String(init?.body)).audio,'base64');
+    assert.equal(data.toString('ascii',0,4),'RIFF');
+    assert.equal(data.readUInt32LE(24),16000);
+    assert.equal(data.readInt16LE(46),-32768);
+    return new Response('event: done\ndata: {"text":"测试"}\n\n');
+  };
+  const voice = new VoiceService({inputMode:'stepfun-asr'});
+  try {
+    await voice.startAsr(()=>{},()=>{});
+    assert.equal(await voice.stopAsr(),'测试');
+    assert.equal(calls,2);
+  } finally { voice.dispose(); globalThis.OfflineAudioContext = prev; }
+});

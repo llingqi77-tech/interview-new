@@ -47,25 +47,42 @@ func transcribeRecording(w http.ResponseWriter, r *http.Request, key, audio stri
 	form.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai-next.com/v1/audio/transcriptions", &buf)
-	if err != nil {
-		httpx.Err(w, 500, "无法创建转写请求")
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Content-Type", form.FormDataContentType())
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		httpx.Err(w, 502, "转写服务连接失败")
-		return
-	}
-	defer res.Body.Close()
 	var result struct {
-		Text string `json:"text"`
+		Text  string `json:"text"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 	}
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&result) != nil {
-		httpx.Err(w, 502, "录音转写失败")
-		return
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai-next.com/v1/audio/transcriptions", bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			httpx.Err(w, 500, "无法创建转写请求")
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			httpx.Err(w, 502, "转写服务连接失败")
+			return
+		}
+		result.Text, result.Error.Code = "", ""
+		decodeErr := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&result)
+		res.Body.Close()
+		if res.StatusCode == 200 && decodeErr == nil && result.Error.Code == "" {
+			break
+		}
+		retryable := res.StatusCode == 429 || res.StatusCode >= 500 || result.Error.Code == "upstream_rate_limit"
+		if !retryable || attempt >= 1 {
+			httpx.Err(w, 502, "录音转写失败")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			httpx.Err(w, 504, "录音转写超时")
+			return
+		case <-time.After(700 * time.Millisecond):
+		}
 	}
 	sse := httpx.NewSSEWriter(w)
 	sse.Send("done", map[string]any{"text": strings.TrimSpace(result.Text)})
