@@ -145,6 +145,8 @@ const RoomStage: React.FC<RoomStageProps> = ({
         <InterviewRoom
           {...view}
           {...actions}
+          continuousVoice={snapshot.realtimeStatus === 'active'}
+          voiceConnecting={snapshot.realtimeStatus === 'connecting'}
           listening={snapshot.micOn}
           transcribing={snapshot.transcribing}
           partialText={snapshot.recordingHint}

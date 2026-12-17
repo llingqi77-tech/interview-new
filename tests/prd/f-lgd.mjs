@@ -177,14 +177,14 @@ export const checks = [
     },
   },
   {
-    id: 'L18', area, title: '总结陈词结束自动进入面后报告',
+    id: 'L18', area, title: '总结陈词结束先进入群面追问',
     async run() {
       const p = await load('src/engine/phaseEngine.ts');
       const cfg = { durationsMs: { SUMMARY: 1000 } };
       const s0 = { ...p.initPhaseEngine(0, 'lgd', cfg), phaseIndex: 4, phaseStartedAt: 0 };
       const r = p.tickPhase(s0, 1500, 'lgd', cfg, 0);
-      assert.equal(r.state.finished, true);
-      assert.ok(r.events.some((e) => e.event_type === 'stage_change' && e.target === 'FINISHED'));
+      assert.equal(p.currentPhase(r.state).id, 'GROUP_QA');
+      assert.ok(r.events.some((e) => e.event_type === 'stage_change' && e.target === 'GROUP_QA'));
     },
   },
 ];

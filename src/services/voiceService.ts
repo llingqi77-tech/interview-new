@@ -1,3 +1,4 @@
+import { SpokenPrefix } from './spokenPrefix.ts';
 /**
  * 语音服务（PRD 4.1.5 / 4.1.6 / 附录 G）
  * - 输入：StepFun ASR（SSE 主路径）→ Web Speech API（兜底）→ 纯文字（降级）
@@ -22,6 +23,7 @@ export interface VoiceCapabilities {
 
 export interface SpeakOptions {
   voiceId: string;
+  onProgress?: (spoken: string) => void;
   rate?: number;
   emotion?: string;
   /** LLM 输出的语气指令（F.1 stepfun_tts_instruction） */
@@ -33,6 +35,10 @@ import { arrayBufferToBase64 } from './binary.ts';
 import { readSseStream } from './sse.ts';
 
 
+
+export function audioCacheKey(text: string, opts: SpeakOptions): string {
+  return JSON.stringify([text, opts.voiceId, opts.rate ?? 1, opts.instruction ?? null]);
+}
 
 function requestAudio(text: string, opts: SpeakOptions, signal?: AbortSignal) {
   return fetch('/api/tts', {
@@ -48,11 +54,13 @@ const openingAudio = new Map<string, Promise<ArrayBuffer | null>>();
 export function preloadOpening() {
   for (const key of ['open->opening', 'opening->intro']) {
     const text = LGD_SCRIPTS[key];
-    if (openingAudio.has(text)) continue;
-    const clip = requestAudio(text, { voiceId: 'elegantgentle-female' }, AbortSignal.timeout(30000))
+    const opts = {voiceId: 'Serena', rate: 1};
+    const cacheKey = audioCacheKey(text, opts);
+    if (openingAudio.has(cacheKey)) continue;
+    const clip = requestAudio(text, opts, AbortSignal.timeout(30000))
       .then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-    openingAudio.set(text, clip);
-    void clip.then(data => { if (!data) openingAudio.delete(text); });
+    openingAudio.set(cacheKey, clip);
+    void clip.then(data => { if (!data) openingAudio.delete(cacheKey); });
   }
 }
 
@@ -457,25 +465,29 @@ export class VoiceService {
     // 若 init 已在探测中，先等它完成再播报：否则首次播报会用未验证的默认输出模式，
     // TTS 探活失败时第一段音频被静默丢弃，表现为「开场语没声、直接跳过」。
     const requestId = ++this.playbackRequestId;
-    if (this.initPromise && !openingAudio.has(text)) await this.initPromise;
+    if (this.initPromise && !openingAudio.has(audioCacheKey(text, opts))) await this.initPromise;
     if (requestId !== this.playbackRequestId) return;
     const chunks = splitForQwenTts(text, 520);
+    let completed = "";
     for (const chunk of chunks) {
       if (requestId !== this.playbackRequestId) return;
       if (!chunk.trim()) continue;
-      await this.speakChunk(chunk, opts);
+      await this.speakChunk(chunk, {...opts, onProgress: prefix => opts.onProgress?.(completed + prefix)});
+      if (requestId === this.playbackRequestId) { completed += chunk; opts.onProgress?.(completed); }
       if (requestId !== this.playbackRequestId) return;
       if (this.outputMode === 'text-only') return;
     }
   }
 
+  private reportPlaybackProgress: (() => void) | null = null;
+  private progressInterval: ReturnType<typeof setInterval> | null = null;
   private prepared = new Map<string, Promise<Response | null>>();
   private preloadAbort = new AbortController();
 
   prepareIntro(text: string, opts: SpeakOptions) {
-    if (this.outputMode !== 'qwen-tts' || this.prepared.has(text)) return;
+    if (this.outputMode !== 'qwen-tts' || this.prepared.has(audioCacheKey(text, opts))) return;
     const signal = AbortSignal.any([this.preloadAbort.signal, AbortSignal.timeout(35000)]);
-    this.prepared.set(text, requestAudio(text, opts, signal)
+    this.prepared.set(audioCacheKey(text, opts), requestAudio(text, opts, signal)
       .then(async r => r.ok ? new Response(await r.arrayBuffer()) : null).catch(() => null));
   }
 
@@ -491,15 +503,25 @@ export class VoiceService {
     const generation = this.speechChain;
     const requestStartedAt = performance.now();
     let stale = false;
+    let firstAudioAt: number | null = null;
+    let completeAudio = false;
+    const prefix = new SpokenPrefix(text);
+    const reportProgress = () => {
+      if (completeAudio && firstAudioAt !== null && this.audioCtx) {
+        opts.onProgress?.(prefix.sample(this.audioCtx.currentTime, firstAudioAt, this.nextStartTime));
+      }
+    };
+    this.reportPlaybackProgress = reportProgress;
+    this.progressInterval = setInterval(reportProgress, 50);
     try {
       this.audioCtx = this.audioCtx ?? new AudioContext();
       if (this.audioCtx.state === 'suspended') await this.audioCtx.resume();
       this.nextStartTime = this.audioCtx.currentTime;
 
       // /api/tts 服务端代理（C9：前端不持 key）：PCM 24kHz s16le base64 SSE 流
-      const ready = this.prepared.get(text);
-      this.prepared.delete(text);
-      const host = openingAudio.get(text);
+      const ready = this.prepared.get(audioCacheKey(text, opts));
+      this.prepared.delete(audioCacheKey(text, opts));
+      const host = openingAudio.get(audioCacheKey(text, opts));
       const data = host ? await host : null;
       const cached = data ? new Response(data) : ready ? await ready : null;
       if (this.speechChain !== generation) { stale = true; return; }
@@ -561,9 +583,11 @@ export class VoiceService {
                 const bytes = Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0));
                 const audio = await this.audioCtx!.decodeAudioData(bytes.buffer);
                 if (this.speechChain !== generation) { stale = true; break; }
-                this.enqueueAudioBuffer(audio);
+                const at = this.enqueueAudioBuffer(audio);
+                if (firstAudioAt === null && at !== undefined) firstAudioAt = at;
               } else {
-                this.enqueuePcm16(data.audio);
+                const at = this.enqueuePcm16(data.audio);
+                if (firstAudioAt === null && at !== undefined) firstAudioAt = at;
               }
             } else if (event === 'error') {
               throw new Error(String(data.message ?? 'TTS 上游错误'));
@@ -574,6 +598,8 @@ export class VoiceService {
         if (this.ttsReader === reader) this.ttsReader = null;
         reader.releaseLock();
       }
+      completeAudio = true;
+      reportProgress();
       console.info('[voice-metrics] tts_stream_complete_ms', {
         ms: Math.round(performance.now() - requestStartedAt),
         receivedAudio: receivedFirstAudio,
@@ -593,6 +619,12 @@ export class VoiceService {
       // 已被顶替的旧链不得等待/改动新链的播放态。
       if (!stale) {
         await this.waitForQueueDrain(generation);
+        reportProgress();
+        if (this.reportPlaybackProgress === reportProgress) {
+          this.reportPlaybackProgress = null;
+          if (this.progressInterval) clearInterval(this.progressInterval);
+          this.progressInterval = null;
+        }
         if (this.speechChain === generation) this.setSpeaking(false);
       }
     }
@@ -610,7 +642,7 @@ export class VoiceService {
     });
   }
   /** PCM16 base64 入队播放（假设 24kHz 单声道，附录 G 流式音频） */
-  private enqueuePcm16(base64: string): void {
+  private enqueuePcm16(base64: string): number | undefined {
     if (!this.audioCtx) return;
     try {
       const binary = atob(base64);
@@ -620,13 +652,13 @@ export class VoiceService {
       const buffer = this.audioCtx.createBuffer(1, samples.length, 24000);
       const channel = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
-      this.enqueueAudioBuffer(buffer);
+      return this.enqueueAudioBuffer(buffer);
     } catch (err) {
       console.error('PCM 解码失败:', err);
     }
   }
 
-  private enqueueAudioBuffer(buffer: AudioBuffer): void {
+  private enqueueAudioBuffer(buffer: AudioBuffer): number | undefined {
       if (!this.audioCtx) return;
       const source = this.audioCtx.createBufferSource();
       source.buffer = buffer;
@@ -638,6 +670,7 @@ export class VoiceService {
         this.audioQueue = this.audioQueue.filter((s) => s !== source);
       };
       this.audioQueue.push(source);
+      return startAt;
   }
 
   /** Web Speech TTS 兜底播报（无 key 可用；barge-in 经 speechSynthesis.cancel 即时生效） */
@@ -675,6 +708,8 @@ export class VoiceService {
           return;
         }
         const utter = new SpeechSynthesisUtterance(chunks[index++]);
+        const before = chunks.slice(0, index - 1).join('');
+        utter.onboundary = event => opts.onProgress?.(before + chunks[index - 1].slice(0, event.charIndex));
         utter.lang = 'zh-CN';
         utter.rate = rate;
         utter.pitch = pitch;
@@ -695,6 +730,10 @@ export class VoiceService {
   }
 
   private stopPlayback(): void {
+    this.reportPlaybackProgress?.();
+    this.reportPlaybackProgress = null;
+    if (this.progressInterval) clearInterval(this.progressInterval);
+    this.progressInterval = null;
     // 使旧 WebSpeech 兜底链失效：cancel() 会触发当前 utterance 的 onend，
     // 旧链若继续 speakNext 会把被打断的台词接着读下去（见 speechChain 守卫）
     this.speechChain += 1;

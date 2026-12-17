@@ -26,7 +26,7 @@ export interface RealtimeEvents {
   /** 用户开口（已过 400ms 确认窗 + 800ms 冷却）→ 触发打断 */
   onVadStart(): void;
   onVadStop(): void;
-  onUserTranscript(p: { text: string; isFinal: boolean }): void;
+  onUserTranscript(p: { text: string; isFinal: boolean; utteranceId?: string }): void;
   onError(e: { code: string; message: string }): void;
   /** 连接终结且重连耗尽（或 start 失败）→ 上层降级 push-to-talk */
   onClose(): void;
@@ -38,6 +38,8 @@ export interface RealtimeEvents {
   onPlaybackChange?(speaking: boolean): void;
   /** 连接已 open 且 session.update 已发出（嘴会话用来冲刷排队台词） */
   onOpen?(): void;
+  /** Upstream session and microphone are both ready to accept speech. */
+  onReady?(): void;
 }
 export type RealtimeState = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
 
@@ -119,6 +121,7 @@ export interface RealtimeClientOptions {
   echoReference?: () => boolean;
   /** VAD 能量唤醒阈值（默认 1200；上游默认 2500 会吞掉开口前 2.5s，见 DEFAULT_VAD_THRESHOLD） */
   vadThreshold?: number;
+  silenceDurationMs?: number;
 }
 
 /** 凭证不可用（503 / 网络失败）：上层据此退回按键说话 */
@@ -230,6 +233,8 @@ export class RealtimeClient {
   private micEchoCancellation: boolean | null = null;
   private readonly playback: RealtimePlayback;
   private muted = false;
+  private inputText = new Map<string, string>();
+  private completedInputs = new Set<string>();
   private disposed = false;
   private intentionalClose = false;
   /** 麦克风管线正在建立：open 与 session.created/updated 可能连续触发，避免重复 getUserMedia */
@@ -321,7 +326,22 @@ export class RealtimeClient {
   }
   /** 静音：停止上行帧（采集保持，避免重复 getUserMedia 权限弹窗） */
   setMuted(muted: boolean): void {
+    if (muted && !this.muted) {
+      this.sendJson({type: 'input_audio_buffer.clear'});
+      this.inputText.clear();
+      this.clearVadConfirm();
+      this.stopMic();
+    }
     this.muted = muted;
+    if (!muted && this.everOpened) void this.startMic();
+  }
+
+  setSilenceDuration(ms: number): void {
+    this.opts.silenceDurationMs = ms;
+    if (this._state === 'open') this.sendJson({type:'session.update', session:{turn_detection:{
+      type:'server_vad', prefix_padding_ms:500, silence_duration_ms:ms,
+      energy_awakeness_threshold:this.opts.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
+    }}});
   }
 
   /**
@@ -437,7 +457,7 @@ export class RealtimeClient {
         session.turn_detection = {
           type: 'server_vad',
           prefix_padding_ms: 500,
-          silence_duration_ms: 100,
+          silence_duration_ms: this.opts.silenceDurationMs ?? 100,
           energy_awakeness_threshold: this.opts.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
         };
       }
@@ -520,6 +540,7 @@ export class RealtimeClient {
   private handleMessage(data: unknown): void {
     let msg: {
       type?: string;
+      item_id?: string;
       transcript?: string;
       text?: string;
       delta?: string;
@@ -533,12 +554,12 @@ export class RealtimeClient {
     switch (msg.type) {
       case 'input_audio_buffer.speech_started':
         // 嘴会话不听麦克风，误触发的 VAD 不能取消正在播的台词
-        if (this.channel !== 'mouth') this.handleVadStart();
+        if (this.channel !== 'mouth' && !this.muted) this.handleVadStart();
         break;
       case 'input_audio_buffer.speech_stopped':
         // 耳会话在说话结束时再取消一次，掐掉 server VAD 在句尾自动拉起的回复
         if (this.channel === 'ear') this.sendJson({ type: 'response.cancel' });
-        this.handleVadStop();
+        if (!this.muted) this.handleVadStop();
         break;
       case 'response.created':
         // 新 response 意味着上一轮字幕已归档；允许这一轮重新发 done。
@@ -547,11 +568,29 @@ export class RealtimeClient {
         // 耳会话等响应真正出现再取消；嘴会话在 barge-in 早于 response.created 时也要补发。
         if (this.channel === 'ear' || this.cancelPending) this.sendJson({ type: 'response.cancel' });
         break;
-      case 'conversation.item.input_audio_transcription.completed':
-        if (typeof msg.transcript === 'string' && msg.transcript.trim()) {
-          this.events.onUserTranscript({ text: msg.transcript, isFinal: true });
-        }
+      case 'conversation.item.input_audio_transcription.delta': {
+        if (this.muted) break;
+        const id = String(msg.item_id ?? 'current');
+        if (this.completedInputs.has(id)) break;
+        const text = typeof msg.transcript === 'string' ? msg.transcript
+          : (this.inputText.get(id) ?? '') + (msg.delta ?? '');
+        this.inputText.set(id, text);
+        if (text.trim()) this.events.onUserTranscript({text, isFinal:false, utteranceId:id});
         break;
+      }
+      case 'conversation.item.input_audio_transcription.completed': {
+        if (this.muted) break;
+        const id = typeof msg.item_id === 'string' ? msg.item_id : undefined;
+        if (id && this.completedInputs.has(id)) break;
+        if (id) {
+          this.completedInputs.add(id);
+          if (this.completedInputs.size > 256) this.completedInputs.delete(this.completedInputs.values().next().value!);
+        }
+        const text = typeof msg.transcript === 'string' ? msg.transcript : '';
+        this.inputText.delete(id ?? 'current');
+        this.events.onUserTranscript({ text, isFinal:true, utteranceId:id });
+        break;
+      }
       case 'response.audio.delta':
         // 耳会话的模型音频一律丢弃；已取消的回复迟到音频也不得入队（否则 barge-in 后 AI 继续说话）
         if (this.channel === 'ear' || this.cancelPending) break;
@@ -652,7 +691,7 @@ export class RealtimeClient {
   }
 
   private async startMic(): Promise<void> {
-    if (this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
+    if (this.muted || this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
     this.micStarting = true;
     try {
       const micFactory = this.opts.micFactory ?? defaultMicFactory;
@@ -669,7 +708,7 @@ export class RealtimeClient {
       this.micEchoCancellation = handle.echoCancellation ?? null;
       // await 期间可能已 dispose()/stop()/重连出第二条管线：
       // 先完成者保留；后来者必须停掉，否则两条 onFrame 同时上行、旧 handle 泄漏。
-      if (this.mic || this.disposed || this.intentionalClose || this._state !== 'open') {
+      if (this.muted || this.mic || this.disposed || this.intentionalClose || this._state !== 'open') {
         try {
           handle.stop();
         } catch {
@@ -678,6 +717,7 @@ export class RealtimeClient {
         return;
       }
       this.mic = handle;
+      this.events.onReady?.();
     } catch (err) {
       this._state = 'error';
       this.events.onError({
@@ -762,7 +802,12 @@ async function defaultMicFactory(
     URL.revokeObjectURL(url);
     worklet = new AudioWorkletNode(ctx, 'mic-tap');
     worklet.port.onmessage = (e: MessageEvent<Float32Array>) => emit(e.data);
-    source.connect(worklet); // 不连 destination：免回采
+    source.connect(worklet);
+    // Keep the worklet in a rendered graph. Its output is silence, not the microphone.
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    worklet.connect(silent);
+    silent.connect(ctx.destination);
   } catch {
     worklet = null;
   }
@@ -816,5 +861,3 @@ class MicTapProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('mic-tap', MicTapProcessor);
 `;
-
-

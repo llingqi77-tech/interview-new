@@ -27,12 +27,12 @@ import {
 
 /** 测试用短时长配置 */
 const config: PhaseConfig = {
-  durationsMs: { READING: 1000, INTRO: 4000, FREE_DISCUSSION: 10_000, SUMMARY: 2000 },
+  durationsMs: { READING: 1000, INTRO: 4000, FREE_DISCUSSION: 10_000, SUMMARY: 2000, GROUP_QA: 1000 },
   openingOrder: ['a1', 'a2', 'user'],
 };
 
 test('群面五阶段时长（开场语免倒计时/自我介绍4min/审题2min/自由讨论10min/总结5min）', () => {
-  assert.equal(LGD_PHASES.length, 5);
+  assert.equal(LGD_PHASES.length, 6);
   assert.equal(LGD_PHASES[0].id, 'OPENING');
   assert.equal(LGD_PHASES[0].manualAdvance, true);
   assert.equal(LGD_PHASES[0].durationMs, 0);
@@ -100,6 +100,10 @@ test('TC-01: 开场语说完即进，倒计时驱动其余阶段（开场→自�
   state = res.state;
 
   t += 2000;
+  res = tickPhase(state, t, 'lgd', config, 0);
+  assert.equal(currentPhase(res.state, 'lgd', config).id, 'GROUP_QA');
+  state = res.state;
+  t += 1000;
   res = tickPhase(state, t, 'lgd', config, 0);
   assert.equal(res.state.finished, true);
   assert.equal(res.events[0].target, 'FINISHED');
@@ -216,5 +220,7 @@ test('默认时长完整走完4人介绍、2分钟审题、10分钟讨论、5分
   state = tickPhase(state, 960000, 'lgd', cfg, 0).state;
   assert.equal(currentPhase(state).id, 'SUMMARY');
   assert.equal(tickPhase(state, 1259999, 'lgd', cfg, 0).state.finished, false);
-  assert.equal(tickPhase(state, 1260000, 'lgd', cfg, 0).state.finished, true);
+  const qa = tickPhase(state, 1260000, 'lgd', cfg, 0).state;
+  assert.equal(currentPhase(qa).id, 'GROUP_QA');
+  assert.equal(tickPhase(qa, 1380000, 'lgd', cfg, 0).state.finished, true);
 });

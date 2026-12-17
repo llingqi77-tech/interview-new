@@ -432,7 +432,7 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
                 <li><span className="inline-block w-1.5 h-1.5 rounded-full bg-stage-speak mr-1 align-middle" />自我介绍（每人 1 分钟，共 4 分钟）</li>
                 <li><span className="inline-block w-1.5 h-1.5 rounded-full bg-stage-think mr-1 align-middle" />审题（2 分钟，暂不发言，可手动关闭）</li>
                 <li><span className="inline-block w-1.5 h-1.5 rounded-full bg-stage-discuss mr-1 align-middle" />自由讨论（10 分钟，可打断/抢话）</li>
-                <li><span className="inline-block w-1.5 h-1.5 rounded-full bg-stage-summary mr-1 align-middle" />总结陈词（5 分钟）→ 面后报告</li>
+                <li><span className="inline-block w-1.5 h-1.5 rounded-full bg-stage-summary mr-1 align-middle" />总结陈词（5 分钟）→ 两轮追问 → 面后报告</li>
               </>
             )}
           </ol>
@@ -474,3 +474,4 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
 };
 
 export default DeviceCheck;
+

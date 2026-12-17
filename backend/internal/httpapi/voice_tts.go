@@ -82,7 +82,10 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 	body := httpx.ReadBodyJSON(r)
 	text := strings.TrimSpace(bodyString(body, "text"))
-	voiceID := strings.TrimSpace(s.getenv("QWEN_TTS_VOICE"))
+	voiceID := strings.TrimSpace(bodyString(body, "voice_id"))
+	if !validQwenVoice(voiceID) {
+		voiceID = strings.TrimSpace(s.getenv("QWEN_TTS_VOICE"))
+	}
 	if voiceID == "" {
 		voiceID = "Cherry"
 	}
@@ -155,7 +158,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 		}
 		if cacheable {
 			s.hostAudio.mu.Lock()
-			if s.hostAudio.clips == nil || len(s.hostAudio.clips) >= 2 {
+			if s.hostAudio.clips == nil || len(s.hostAudio.clips) >= 8 {
 				s.hostAudio.clips = make(map[string][]byte)
 			}
 			s.hostAudio.clips[string(raw)] = audio
@@ -282,4 +285,13 @@ func (s *Server) handleRealtimeToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.JSON(w, 200, payload)
+}
+
+// Accept only verified Qwen voice identifiers, never legacy provider names.
+func validQwenVoice(v string) bool {
+	switch v {
+	case "Cherry", "Serena", "Ethan", "Chelsie":
+		return true
+	}
+	return false
 }

@@ -1,0 +1,37 @@
+name: Real voice acceptance
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Deploy to ECS]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [codex/natural-voice]
+    paths: ['.github/workflows/live-voice.yml', 'scripts/live-natural-flow.mjs']
+permissions:
+  contents: read
+jobs:
+  voice:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.28.0'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: node scripts/probe-live-voice.mjs
+      - run: node scripts/live-natural-flow.mjs
+        if: github.event_name != 'push'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-voice-evidence
+          path: artifacts/live-natural-voice
+

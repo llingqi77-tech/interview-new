@@ -9,17 +9,20 @@ import type { InterviewFormat, Message } from '../types.ts';
 
 export type ScriptTransition =
   | 'open->opening' | 'opening->intro' | 'intro->reading' | 'reading->free' | 'free->wrap' | 'free->summary' | 'summary->end'
+  | 'summary->qa' | 'groupqa->end'
   | 'open->intro' | 'intro->qa' | 'qa->rotate' | 'qa->counter' | 'counter->end';
 
 /** 无领导小组讨论 · 主持面试官引导语（PRD 原文） */
 export const LGD_SCRIPTS: Record<string, string> = {
   'open->opening':
-    '大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，最后 5 分钟总结陈词。',
+    '大家好，我是本场的主持面试官，欢迎各位参加今天的无领导小组讨论。我先说明本场流程：自我介绍每人 1 分钟、共 4 分钟，随后 2 分钟审题，接着 10 分钟自由讨论，随后 5 分钟总结陈词，再由面试官追问两轮。',
   'opening->intro': '下面进入自我介绍环节，每人 1 分钟，请先由你开始。',
   'intro->reading': '自我介绍结束。接下来进入审题环节，计时 2 分钟，题目已呈现在屏幕上，请先阅读题目，暂时不要发言。',
   'reading->free': '审题时间到。下面进入自由讨论，共 10 分钟。先请一位同学把控节奏，提出时间分配和讨论顺序，再围绕题目核心要点充分讨论。',
   'free->wrap': '讨论还剩 3 分钟，请大家围绕结论达成一致，为后面的总结做准备。',
   'free->summary': '讨论时间到，下面开始你们小组的总结陈词，共 5 分钟。',
+  'summary->qa': '汇报结束，下面我会根据小组方案和你的回答提出两道问题。请你直接回答，说完停顿即可。',
+  'groupqa->end': '追问结束，感谢你的参与，现在生成本场复盘报告。',
   'summary->end': '时间到，本场面试到此结束。面试报告稍后生成',
 };
 
@@ -75,6 +78,8 @@ const SHORT_CONFIRM: Record<string, string> = {
   'reading->free': '好，进入自由讨论。',
   'free->wrap': '好，我们开始收尾。',
   'free->summary': '好，开始总结陈词。',
+  'summary->qa': '好，下面请你回答面试官的追问。',
+  'groupqa->end': '好，追问结束。',
   'summary->end': '好，本场到此结束。',
   'open->intro': '好，请开始自我介绍。',
   'intro->qa': '好，进入提问环节。',
@@ -114,3 +119,4 @@ export function scriptToMessage(input: {
     emotion: 'neutral',
   };
 }
+

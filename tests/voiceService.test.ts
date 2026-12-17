@@ -487,3 +487,47 @@ test('WebM 转写遇到 502 后，同一段录音转成 16k WAV 重试一次', a
     assert.equal(calls,2);
   } finally { voice.dispose(); globalThis.OfflineAudioContext = prev; }
 });
+
+test('preloaded candidate speech is cached by voice and speed as well as text',async()=>{
+ const voices:string[]=[];
+ globalThis.fetch=(async (_url,init)=>{
+  voices.push(JSON.parse(String(init?.body)).voice_id);
+  return new Response('data: {"audio":"AAE="}\n\ndata: {}\n\n');
+ }) as typeof fetch;
+ const voice=new VoiceService({outputMode:'qwen-tts'});
+ voice.prepareIntro('大家好',{voiceId:'Ethan',rate:1});
+ voice.prepareIntro('大家好',{voiceId:'Serena',rate:1});
+ voice.prepareIntro('大家好',{voiceId:'Ethan',rate:1});
+ voice.prepareIntro('大家好',{voiceId:'Ethan',rate:1.2});
+ await new Promise(r=>setTimeout(r,0));
+ assert.deepEqual(voices,['Ethan','Serena','Ethan']);
+ voice.dispose();
+});
+
+test('interrupt preserves only the prefix covered by the decoded audio clock',async()=>{
+ let clock!:MockAudioContext;
+ class ClockContext extends MockAudioContext {
+  constructor(){super();clock=this}
+  async decodeAudioData(){return {duration:10,getChannelData:()=>new Float32Array(240000)}}
+  createBufferSource(){
+   const source=new MockAudioSource();
+   source.start=()=>{};
+   source.stop=()=>{source.stopped=true;source.onended?.()};
+   MockAudioContext.sources.push(source);
+   return source;
+  }
+ }
+ (globalThis as any).AudioContext=ClockContext;
+ globalThis.fetch=(async()=>new Response('event: delta\ndata: {"audio":"SUQzYXVkaW8=","encoding":"encoded"}\n\nevent: done\ndata: {}\n\n')) as typeof fetch;
+ const voice=new VoiceService({outputMode:'qwen-tts'});
+ const heard:string[]=[];
+ const speaking=voice.speak('甲乙丙丁戊己庚辛壬癸',{voiceId:'Ethan',onProgress:p=>heard.push(p)});
+ while(MockAudioContext.sources.length===0) await new Promise(r=>setTimeout(r,0));
+ await new Promise(r=>setTimeout(r,0));
+ clock.currentTime=4;
+ voice.bargeIn();
+ await speaking;
+ assert.equal(heard.at(-1),'甲乙丙丁');
+ voice.dispose();
+});
+

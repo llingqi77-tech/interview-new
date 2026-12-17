@@ -77,6 +77,12 @@ export const LGD_PHASES: PhaseDef[] = [
   },
 ];
 
+LGD_PHASES.push({
+  id:'GROUP_QA', order:6, label:'面试官追问', promptPhase:'群面追问',
+  durationMs:120000, allowSpeech:true,
+  description:'面试官根据小组汇报和你的回答进行两轮点名追问。'
+});
+
 export const PANEL_PHASES: PhaseDef[] = [
   {
     id: 'SELF_INTRO',
@@ -467,5 +473,7 @@ export function transitionKey(format: InterviewFormat, from: PhaseId | 'OPEN', t
   if (from === 'INTRO') return 'intro->reading';
   if (from === 'READING') return 'reading->free';
   if (from === 'FREE_DISCUSSION') return to === 'SUMMARY' ? 'free->summary' : 'free->wrap';
+  if (from === 'SUMMARY' && to === 'GROUP_QA') return 'summary->qa';
+  if (from === 'GROUP_QA') return 'groupqa->end';
   return 'summary->end';
 }

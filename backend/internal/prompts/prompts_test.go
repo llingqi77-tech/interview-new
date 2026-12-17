@@ -293,3 +293,8 @@ func TestBuildAnalyzePrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupFollowupUsesActualAnswer(t *testing.T) {
+	p := types.ReplyPayload{Phase: "群面追问：第二题", Topic: "续费实验", History: []types.HistoryItem{{SenderID: "user", SenderName: "真人", Content: "同一部剧内分层随机"}}}
+	checkPrompt(t, BuildHostPrompt(p), []string{"第二题必须承接真人上一轮答案", "同一部剧内分层随机", "续费实验", "只向真人提出一道具体问题"}, nil)
+}
