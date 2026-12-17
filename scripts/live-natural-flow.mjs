@@ -12,7 +12,7 @@ import {generateAIReply,generateInterviewReport} from '../src/services/geminiSer
 setDefaultResultOrder('ipv4first');
 const base=process.env.LIVE_BASE_URL||'https://www.groupinterview.online';
 const realFetch=globalThis.fetch;
-globalThis.fetch=(url,opts={})=>realFetch(new URL(url,base),{...opts,signal:opts.signal??AbortSignal.timeout(90000)});
+globalThis.fetch=(url,opts={})=>realFetch(new URL(url,base).href,{...opts,signal:opts.signal??AbortSignal.timeout(90000)});
 globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
 let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0;
@@ -61,6 +61,17 @@ async function say(text){
  console.log('[human-audio]',JSON.stringify({text,seconds:Number(seconds.toFixed(2))}));
  await wait(()=>finals.length>before,'ASR final: '+text,Math.max(30000,seconds*1000+22000));
  assert.ok(finals.at(-1).length>3,'nonempty recognized speech');await sleep(400);
+}
+if(process.env.LIVE_ASR_ONLY==='1'){
+ const client=await RealtimeClient.create({channel:'ear',silenceDurationMs:3000,
+  wsFactory:url=>new WebSocket(new URL(url,base)),
+  micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}},
+  events:{onVadStart(){console.log('[vad] start')},onVadStop(){console.log('[vad] stop')},
+   onUserTranscript:p=>{console.log('[asr]',JSON.stringify(p));if(p.isFinal)finals.push(p.text)},
+   onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e))},onClose(){},onReady(){console.log('[asr] ready')}}});
+ try{client.start();await wait(()=>frameReceiver,'microphone',20000);await say('我们建议在同一部剧内随机分组，观察净续费率。');assert.equal(realtimeErrors.length,0);console.log('[ASR-PASS]',JSON.stringify(finals))}
+ finally{client.dispose();clearInterval(tick)}
+ process.exit(0);
 }
 const roles=ROLE_CARDS.slice(0,3);
 const topic='某视频平台希望提高会员续费率。请设计一个会员功能和验证方案，并明确目标用户、核心指标和风险护栏。';
@@ -112,6 +123,7 @@ try{
  const result={backend:base,sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{unsub();controller.dispose();clearInterval(tick)}
+
 
 
 
