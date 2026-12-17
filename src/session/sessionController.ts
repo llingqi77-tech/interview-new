@@ -150,6 +150,7 @@ export class SessionController {
   private speakWindowOwner: string | null = null;
   /** 用户打断后自增。在途 LLM 回合据此判定过期 */
   private turnEpoch = 0;
+  private commitInterruptedPlayback: (() => void) | null = null;
   /** dispose 后置位，阻止在途回调把资源复活 */
   private disposed = false;
   /** 已做阶段开场白标记 */
@@ -161,6 +162,8 @@ export class SessionController {
   private summarizerId: string | null = null;
   private discussionStartedAt = 0;
   private summaryTurnGranted = false;
+  private groupQaAnswers = 0;
+  private groupQaQuestionReady = false;
   /** 开场白是否已播报 */
   private openingAnnounced = false;
   /** 单面：候选人自我介绍原文（用于 STAR 即时出题） */
@@ -246,6 +249,8 @@ export class SessionController {
 
   async finishSession(): Promise<void> {
     if (this.finished || this.disposed) return;
+    this.voice?.bargeIn();
+    this.commitInterruptedPlayback?.();
     this.finished = true;
     this.clearRealtimeFinalTimer();
     // 让所有在途 LLM 回合失效：结束后不得再落台词/播报，也不得混进报告
@@ -268,6 +273,9 @@ export class SessionController {
     const phaseAtStart = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     const epoch = this.beginAiTurn(card);
     let stale = false;
+    let heard = "";
+    let interruptedCommit: (() => void) | null = null;
+    let playbackCommitted = false;
     try {
       const spoken = await this.requestReply(card, speakerKind);
       stale = epoch !== this.turnEpoch;
@@ -275,10 +283,22 @@ export class SessionController {
         console.log('[session] AI 回合已过期（打断/换阶段/结束），丢弃本次台词');
         return;
       }
-      await this.playAiLine(card, spoken);
+      interruptedCommit = () => {
+        if (playbackCommitted) return;
+        playbackCommitted = true;
+        if (heard.trim() && !this.disposed && !this.finished)
+          this.commitAiUtterance(card,speakerKind,phaseAtStart,{
+            ...spoken,content:heard.trim() + '…',result:{...spoken.result,content:heard.trim() + '…'}
+          });
+      };
+      this.commitInterruptedPlayback = interruptedCommit;
+      await this.playAiLine(card, spoken, text => { heard = text; });
       stale = epoch !== this.turnEpoch;
       // Never feed an unplayed draft back into the shared discussion or report.
-      if (!stale && !this.disposed && !this.finished) this.commitAiUtterance(card, speakerKind, phaseAtStart, spoken);
+      if (!this.disposed && !this.finished && !playbackCommitted) {
+        if (!stale) { playbackCommitted = true; this.commitAiUtterance(card,speakerKind,phaseAtStart,spoken); }
+        else interruptedCommit();
+      }
     } catch (err) {
       console.error('AI 发言失败，使用兜底台词继续:', err);
       // 降级保护：LLM 异常时用兜底台词把流程接下去，讨论不中断
@@ -293,6 +313,7 @@ export class SessionController {
         });
       }
     } finally {
+      if (this.commitInterruptedPlayback === interruptedCommit) this.commitInterruptedPlayback = null;
       this.endAiTurn(card.id, speakerKind, stale || epoch !== this.turnEpoch);
     }
   }
@@ -321,6 +342,7 @@ export class SessionController {
   /** dock 打断按钮 / 发送消息共用 */
   bargeIn(): void {
     this.voice?.bargeIn();
+    this.commitInterruptedPlayback?.();
     this.stopRealtimeSpeech();
     this.store.set({ speakingCharId: null });
     this.closeSpeakWindow();
@@ -342,6 +364,7 @@ export class SessionController {
     this.turn = { ...this.turn, userCalledAt: null, userMissedTurns: 0 };
     this.store.set({ awaitingUser: false });
     this.voice?.bargeIn();
+    this.commitInterruptedPlayback?.();
     this.stopRealtimeSpeech();
     this.closeSpeakWindow();
     this.turnEpoch += 1;
@@ -494,6 +517,7 @@ export class SessionController {
   private realtimeCanListen(): boolean {
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     return this.snap.micOn && phase.allowSpeech &&
+      (phase.id !== 'GROUP_QA' || this.groupQaQuestionReady) &&
       (phase.id !== 'INTRO' || currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user');
   }
   private syncRealtimeInput(): void {
@@ -738,6 +762,16 @@ export class SessionController {
       });
     }
     if (this.format === 'lgd') {
+      if (phaseId === 'GROUP_QA') {
+        this.groupQaAnswers = 0;
+        this.groupQaQuestionReady = false;
+        const epoch = this.turnEpoch;
+        void Promise.resolve(announcement).then(() => {
+          if (!this.disposed && !this.finished && epoch === this.turnEpoch)
+            void this.triggerAITurn(HOST_CARD,{speakerKind:'host',force:true});
+        });
+        return;
+      }
       if (phaseId === 'FREE_DISCUSSION') this.discussionStartedAt = Date.now();
       if (phaseId === 'FREE_DISCUSSION' || phaseId === 'SUMMARY') {
         void this.triggerAITurn(HOST_CARD, { speakerKind: 'host', force: true });
@@ -756,6 +790,11 @@ export class SessionController {
     this.scheduled = null;
     if (this.finished || this.disposed) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (this.format === 'lgd' && phase.id === 'GROUP_QA') {
+      if (!this.groupQaQuestionReady && this.generating.size === 0 && !this.snap.userSpeaking)
+        void this.triggerAITurn(HOST_CARD,{speakerKind:'host',force:true});
+      return;
+    }
     // 自我介绍由固定顺序和每人计时推进，禁止普通讨论调度抢占真人回合。
     if (this.format === 'lgd' && phase.id !== 'FREE_DISCUSSION' && phase.id !== 'SUMMARY') return;
     if (this.snap.userSpeaking || !phase.allowSpeech) return;
@@ -805,7 +844,7 @@ export class SessionController {
 
   private takeOverSilentUser(now: number): boolean {
     // 用户正在说话（VAD 已确认）时绝不能判“未回应”
-    if (this.snap.userSpeaking) return false;
+    if (this.snap.userSpeaking || currentPhase(this.phaseRef,this.format,this.phaseConfig).id === 'GROUP_QA') return false;
     const noRespGraceMs = this.format === 'panel' ? PANEL_NO_RESPONSE_MS : INTERRUPT_RULES.userCalledMs;
     const noResp = evaluateUserCalledNoResponse(this.deps.roles, this.turn, now, noRespGraceMs);
     if (noResp.type !== 'interrupt') return false;
@@ -897,6 +936,10 @@ export class SessionController {
     now: number,
     speakerKind: SpeakerKind,
   ): string {
+    if (this.format === 'lgd' && phase.id === 'GROUP_QA')
+      return this.groupQaAnswers === 0
+        ? '群面追问：针对已完成的小组汇报向真人提出第一道个人问题'
+        : '群面追问：针对真人刚才的回答追问一个尚未解释清楚的缺口';
     if (this.format !== 'lgd' || speakerKind !== 'candidate' || phase.id !== 'FREE_DISCUSSION') {
       return phase.promptPhase;
     }
@@ -1008,11 +1051,11 @@ export class SessionController {
     }
   }
 
-  private async playAiLine(card: RoleCard, spoken: SpokenReply): Promise<void> {
-    await this.playWithFallbackTts(card, spoken);
+  private async playAiLine(card: RoleCard, spoken: SpokenReply, onProgress?: (text: string) => void): Promise<void> {
+    await this.playWithFallbackTts(card, spoken, onProgress);
   }
 
-  private async playWithFallbackTts(card: RoleCard, spoken: SpokenReply): Promise<void> {
+  private async playWithFallbackTts(card: RoleCard, spoken: SpokenReply, onProgress?: (text: string) => void): Promise<void> {
     this.store.set({ speakingCharId: card.id });
     try {
       await this.voice?.speak(spoken.content, {
@@ -1020,6 +1063,7 @@ export class SessionController {
         rate: card.voice.rate,
         emotion: spoken.result.emotion,
         instruction: spoken.result.stepfun_tts_instruction,
+        onProgress,
       });
     } finally {
       if (this.snap.speakingCharId === card.id) this.store.set({ speakingCharId: null });
@@ -1033,6 +1077,10 @@ export class SessionController {
       this.store.set({ activeCharId: null, isGenerating: false, streamingText: '' });
     }
     if (this.disposed || this.finished) return;
+    if (this.format === 'lgd' && currentPhase(this.phaseRef,this.format,this.phaseConfig).id === 'GROUP_QA') {
+      if (!stale && speakerKind === 'host') {this.groupQaQuestionReady = true; this.handMicToUser(); this.syncRealtimeInput();}
+      return;
+    }
     if (!stale && this.format === 'panel' && speakerKind === 'interviewer') {
       this.handMicToUser();
       return;
@@ -1051,6 +1099,8 @@ export class SessionController {
   private submitUserMessage(text: string, source: 'text' | 'realtime', confidence?: number): void {
     const trimmed = text.trim();
     if (!trimmed || this.finished || this.disposed) return;
+    const phaseId = currentPhase(this.phaseRef,this.format,this.phaseConfig).id;
+    if (phaseId === 'GROUP_QA' && !this.groupQaQuestionReady) return;
     const sentAt = Date.now();
     if (source === 'realtime') this.userTranscriptCompletedAt = sentAt;
     this.addMessage(
@@ -1065,6 +1115,14 @@ export class SessionController {
     );
     this.noteUserSpoke(trimmed, sentAt, source);
     this.bargedInAt = 0;
+    if (this.format === 'lgd' && phaseId === 'GROUP_QA') {
+      this.groupQaAnswers += 1;
+      this.groupQaQuestionReady = false;
+      this.syncRealtimeInput();
+      if (this.groupQaAnswers >= 2) void this.finishSession();
+      else this.scheduleNextTurn(400);
+      return;
+    }
     if (this.format === 'lgd' && currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'INTRO') {
       if (currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user') {
         this.advancePhaseClock(sentAt, true);

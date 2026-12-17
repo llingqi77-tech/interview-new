@@ -199,7 +199,7 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
                 <li>自我介绍 4 分钟</li>
                 <li>审题 2 分钟</li>
                 <li>自由讨论 10 分钟</li>
-                <li>总结陈词 5 分钟</li>
+                <li>总结陈词 5 分钟，随后两轮追问</li>
               </ol>
             ) : (
               <ol>
@@ -219,3 +219,4 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
 };
 
 export default SetupForm;
+

@@ -2,6 +2,7 @@
 package prompts
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -129,6 +130,11 @@ func dialogue(history []types.HistoryItem, empty string) string {
 
 // BuildHostPrompt asks the host to manage the LGD without taking part in it.
 func BuildHostPrompt(p types.ReplyPayload) string {
+	if strings.Contains(p.Phase, "群面追问") {
+		history, _ := json.Marshal(p.History)
+		return fmt.Sprintf("你是群面面试官。当前阶段：%s。题目：%s。实际发言记录：%s。只向真人提出一道具体问题，必须引用小组已汇报方案或真人最新回答中的具体细节，检查可行性、取舍或实验偏差。第二题必须承接真人上一轮答案。禁止再推选汇报人、分配讨论时间、重做总结、替真人回答或编造未出现的事实。等待真人回答。只输出一行JSON：{\"content\":\"你的问题（80字以内）\",\"emotion\":\"serious\",\"target\":\"user\",\"stepfun_tts_instruction\":\"清晰自然\"}", p.Phase, p.Topic, string(history))
+	}
+
 	var phaseDirective string
 	switch {
 	case containsAny(p.Phase, `审题`, `主持开场`):

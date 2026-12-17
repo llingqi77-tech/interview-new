@@ -124,6 +124,7 @@ export type PhaseId =
   | 'READING'
   | 'FREE_DISCUSSION'
   | 'SUMMARY'
+  | 'GROUP_QA'
   | 'SELF_INTRO'
   | 'QA'
   | 'COUNTER_ASK';

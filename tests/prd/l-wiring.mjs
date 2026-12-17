@@ -67,7 +67,7 @@ export const checks = [
         textInputOpen: false,
       });
       assert.equal(view.phase.label, '自由讨论');
-      assert.equal(view.phase.total, 5);
+      assert.equal(view.phase.total, 6);
       assert.ok(view.phase.remainingMs > 0);
       assert.equal(view.speakingRight.kind, 'waiting');
       assert.equal(view.trajectory.total, 0);

@@ -91,7 +91,7 @@ test('interrupted audio cannot become a completed AI message',async(t)=>{
 });
 
 
-test('complete LGD continuous-input flow reaches a report with six user utterances',async(t)=>{
+test('complete LGD continuous-input flow reaches a report with eight user utterances',async(t)=>{
  const {VoiceService}=await import('../src/services/voiceService.ts');
  const {buildReport}=await import('../src/engine/reportEngine.ts');
  const spoken:{text:string,voice:string}[]=[];
@@ -121,15 +121,19 @@ test('complete LGD continuous-input flow reaches a report with six user utteranc
   await wait(()=>c.store.getSnapshot().phase.phaseIndex===4);
   say('我们选择会员预约功能，先验证再放量。');
   say('补充护栏是退款率和投诉率，谢谢。');
+  await wait(()=>c.store.getSnapshot().phase.phaseIndex===5 && c.store.getSnapshot().awaitingUser);
+  say('我们会在同一部剧内随机分配，控制热门剧带来的影响。');
+  await wait(()=>c.store.getSnapshot().awaitingUser);
+  say('如果区间包含零就继续收集样本，不宣布功能有效。');
   await wait(()=>final!==null);
   const result=final!;
-  assert.equal(result.messages.filter(m=>m.senderId==='user').length,6);
+  assert.equal(result.messages.filter(m=>m.senderId==='user').length,8);
   const voices=new Set(spoken.map(s=>s.voice));
   assert.deepEqual([...voices].sort(),['Cherry','Chelsie','Ethan','Serena'].sort());
   assert.ok(result.events.some(e=>e.event_type==='stage_change'&&e.target==='SUMMARY'));
   const report=buildReport({format:'lgd',transcripts:result.messages,events:result.events,sessionStartAt:result.start,durationMs:Date.now()-result.start,visualEnabled:false});
   assert.ok(Number.isFinite(report.overall_score));
-  console.info('[natural-flow]',JSON.stringify({userUtterances:6,messages:result.messages.length,voices:[...voices],score:report.overall_score,provider:'simulated-boundaries'}));
+  console.info('[natural-flow]',JSON.stringify({userUtterances:8,messages:result.messages.length,voices:[...voices],score:report.overall_score,provider:'simulated-boundaries'}));
  }finally{c.dispose()}
 });
 
@@ -159,3 +163,26 @@ test('phase deadline waits a bounded window for the final spoken sentence',async
   assert.ok(h.c.store.getSnapshot().messages.some(m=>m.content==='最后补充退款率作为护栏'));
  }finally{h.c.dispose()}
 });
+
+
+test('barge-in commits heard prefix before the user answer',async(t)=>{
+ const {VoiceService}=await import('../src/services/voiceService.ts');
+ let stop=()=>{};
+ t.mock.method(VoiceService.prototype,'init',async()=>({inputMode:'text' as const,outputMode:'text-only' as const,hasMediaDevices:false,hasWebSpeech:false,hasSpeechSynthesis:false,isIOS:false}));
+ t.mock.method(VoiceService.prototype,'speak',(_text,opts)=>{opts.onProgress?.('我赞同');return new Promise<void>(r=>{stop=r})});
+ t.mock.method(VoiceService.prototype,'bargeIn',()=>stop());
+ const h=liveController();try{
+  h.c.init();await h.c.initRealtime();
+  h.c.forcePhaseForTest({format:'lgd',phaseIndex:3,phaseStartedAt:Date.now(),openingIndex:4,openingStartedAt:Date.now(),warned:false,wrapped:false,finished:false});
+  h.c.store.set({micOn:true});
+  const speaking=h.c.triggerAITurn(ROLE_CARDS[0],{speakerKind:'candidate',force:true});
+  await new Promise(r=>setTimeout(r,0));h.events.onVadStart();
+  h.events.onUserTranscript({text:'先确认实验设计',isFinal:true});await speaking;
+  const messages=h.c.store.getSnapshot().messages;
+  const prefix=messages.findIndex(m=>m.content==='我赞同…');
+  const user=messages.findIndex(m=>m.content==='先确认实验设计');
+  assert.ok(prefix>=0&&user>prefix);assert.ok(!messages.some(m=>m.content==='我赞同以续费率衡量。'));
+ }finally{h.c.dispose()}
+});
+
+
