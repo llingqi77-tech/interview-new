@@ -39,7 +39,7 @@ jobs:
           model=env.get('QWEN_TTS_MODEL','qwen3-tts-flash')
           print('VOICE_MODEL',model)
           for voice in ['Serena','Ethan','Cherry','Chelsie','Ryan','Aiden','Dylan','Jada']:
-           request=urllib.request.Request('https://api.openai-next.com/v1/audio/speech',data=json.dumps({'model':model,'input':'我们先明确目标用户，再验证方案。','voice':voice,'response_format':'pcm','speed':1,'stream_format':'sse'}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+key})
+           request=urllib.request.Request('https://api.openai-next.com/v1/audio/speech',data=json.dumps({'model':model,'input':'我们先明确目标用户，再验证方案。','voice':voice,'response_format':'pcm','speed':1,'stream_format':'sse'}).encode(),headers={'User-Agent':'Go-http-client/1.1','Content-Type':'application/json','Authorization':'Bearer '+key})
            try:
             with urllib.request.urlopen(request,timeout=25) as response:
              audio=response.read()
@@ -72,6 +72,7 @@ jobs:
             echo "$url"
             curl -sS --max-time 15 -w '\nHTTP %{http_code}\n' "$url" || true
           done
+
 
 
 
