@@ -40,6 +40,7 @@ export interface RealtimeEvents {
   onOpen?(): void;
   /** Upstream session and microphone are both ready to accept speech. */
   onReady?(): void;
+  onReconnecting?(): void;
 }
 export type RealtimeState = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
 
@@ -527,6 +528,8 @@ export class RealtimeClient {
         this.events.onClose();
         return;
       }
+      this.inputText.clear();
+      this.events.onReconnecting?.();
       // 非主动断线：指数退避重连，耗尽即降级
       const delays = this.opts.reconnectDelaysMs;
       if (this.reconnectAttempt < delays.length) {

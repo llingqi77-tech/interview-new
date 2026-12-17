@@ -162,6 +162,7 @@ export class SessionController {
   private summarizerId: string | null = null;
   private discussionStartedAt = 0;
   private summaryTurnGranted = false;
+  private inputLostOnReconnect = false;
   private groupQaAnswers = 0;
   private groupQaQuestionReady = false;
   /** 开场白是否已播报 */
@@ -1188,8 +1189,15 @@ export class SessionController {
       earEvents: {
         onReady: () => {
           if (this.disposed || generation !== this.realtimeGeneration) return;
-          this.store.set({realtimeStatus:'active',recordingHint:''});
+          this.store.set({realtimeStatus:'active',recordingHint:this.inputLostOnReconnect ? '语音已恢复，请重说刚才未提交的句子。' : ''});
+          this.inputLostOnReconnect = false;
           this.syncRealtimeInput();
+        },
+        onReconnecting: () => {
+          if (this.disposed || this.finished || generation !== this.realtimeGeneration) return;
+          this.inputLostOnReconnect = this.inputLostOnReconnect || this.snap.userSpeaking;
+          this.clearRealtimeFinalTimer();
+          this.store.set({realtimeStatus:'connecting',userSpeaking:false,recordingHint:'语音连接中断，正在重新连接。'});
         },
         onVadStart: () => { if (this.realtimeCanListen()) this.onUserVadStart(); },
         onVadStop: () => { if (this.realtimeCanListen()) this.onUserVadStop(); },

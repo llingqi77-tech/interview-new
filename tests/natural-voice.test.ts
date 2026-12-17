@@ -186,3 +186,17 @@ test('barge-in commits heard prefix before the user answer',async(t)=>{
 });
 
 
+
+test('reconnecting after unfinished input releases the floor and asks for a repeat',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});h.events.onVadStart();
+  h.events.onReconnecting?.();
+  assert.equal(h.c.store.getSnapshot().userSpeaking,false);
+  assert.equal(h.c.store.getSnapshot().realtimeStatus,'connecting');
+  h.events.onReady?.();
+  assert.equal(h.c.store.getSnapshot().realtimeStatus,'active');
+  assert.match(h.c.store.getSnapshot().recordingHint,/重说/);
+ }finally{h.c.dispose()}
+});
+
+
