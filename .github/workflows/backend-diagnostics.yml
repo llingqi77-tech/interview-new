@@ -1,0 +1,48 @@
+name: Backend diagnostics
+on:
+  push:
+    branches: [codex/natural-voice]
+    paths: [.github/workflows/backend-diagnostics.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect backend and TLS
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          port="${SSH_PORT:-22}"
+          ssh-keyscan -p "$port" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$port" -i ~/.ssh/id_deploy "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -eu
+          cd /opt/interview
+          docker compose --env-file deploy.env ps
+          echo LOCAL_APP
+          curl -fsS --max-time 10 http://127.0.0.1:3000/healthz || true
+          echo LOCAL_TLS
+          curl -fsS --max-time 10 --resolve groupinterview.online:8443:127.0.0.1 https://groupinterview.online:8443/healthz || true
+          echo CERTIFICATE
+          openssl x509 -in certs/fullchain.pem -noout -dates -ext subjectAltName || true
+          echo LISTENERS
+          ss -ltn | grep -E ':443|:8443|:3000' || true
+          echo CADDY_LOGS
+          docker compose --env-file deploy.env logs --tail 35 caddy
+          REMOTE
+      - name: Public connectivity
+        run: |
+          for url in https://www.groupinterview.online/healthz https://groupinterview.online:8443/healthz; do
+            echo "$url"
+            curl -sS --max-time 15 -w '\nHTTP %{http_code}\n' "$url" || true
+          done
+
