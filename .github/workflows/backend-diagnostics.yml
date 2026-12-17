@@ -35,6 +35,12 @@ jobs:
           container=subprocess.check_output(['docker','compose','--env-file','deploy.env','ps','-q','app'],text=True).strip()
           info=json.loads(subprocess.check_output(['docker','inspect',container],text=True))[0]
           env=dict(v.split('=',1) for v in info['Config']['Env'] if '=' in v)
+          try:
+           runtime=json.loads(subprocess.check_output(['docker','exec',container,'cat',env.get('RUNTIME_CONFIG_FILE','/data/.runtime-config.json')],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True))
+           env.update({k:v for k,v in runtime.items() if isinstance(v,str) and v})
+           print('VOICE_CONFIG_SOURCE','runtime overlay loaded')
+          except (subprocess.CalledProcessError,json.JSONDecodeError):
+           print('VOICE_CONFIG_SOURCE','environment only')
           key=env.get('OPENAI_NEXT_API_KEY','')
           model=env.get('QWEN_TTS_MODEL','qwen3-tts-flash')
           print('VOICE_MODEL',model)
@@ -72,6 +78,7 @@ jobs:
             echo "$url"
             curl -sS --max-time 15 -w '\nHTTP %{http_code}\n' "$url" || true
           done
+
 
 
 
