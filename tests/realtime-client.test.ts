@@ -475,3 +475,19 @@ test('muting releases the capture device and unmuting reacquires exactly one inp
  assert.equal(h.frames.filter(v=>v==='__mic_started__').length,2);
  h.client.dispose();
 });
+
+test('reconnect refreshes credentials for sessions longer than token lifetime',async()=>{
+ let issued=0;
+ const h=await makeClient({fetchFn:async()=>new Response(JSON.stringify({token:'token-'+(++issued),model:'step-audio-2-mini'})),reconnectDelaysMs:[1]});
+ try{h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(25);
+ assert.equal(issued,2);assert.match(h.urls[1],/token=token-2/)}finally{h.client.dispose()}
+});
+test('dispose while refreshing a credential cannot resurrect the microphone',async()=>{
+ let issued=0,resolve!: (r:Response)=>void;
+ const h=await makeClient({fetchFn:async()=>++issued===1?new Response(JSON.stringify({token:'first',model:'step-audio-2-mini'})):new Promise<Response>(r=>{resolve=r}),reconnectDelaysMs:[1]});
+ h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(10);h.client.dispose();
+ assert.equal(issued,2);resolve(new Response(JSON.stringify({token:'late',model:'step-audio-2-mini'})));await sleep(10);
+ assert.equal(h.sockets.length,1);
+});
+
+

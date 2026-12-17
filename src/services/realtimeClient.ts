@@ -186,6 +186,7 @@ interface ResolvedOptions extends RealtimeClientOptions {
   /** 握手超时；到点主动 close，交给重试 / 备用地址 / 降级 */
   handshakeTimeoutMs: number;
   model: string;
+  refreshUrl?: (url: string) => Promise<string>;
 }
 
 export class RealtimeClient {
@@ -218,7 +219,16 @@ export class RealtimeClient {
         : null;
     const fallbackUrl =
       opts.wsFallbackUrl ?? (alternate && alternate !== sameOrigin ? alternate : null);
-    return new RealtimeClient({ ...opts, url: sameOrigin, fallbackUrl, model: cfg.model });
+    const refreshUrl = async (current: string) => {
+      const next = await fetchFn(opts.tokenUrl ?? '/api/realtime-token', {method:'POST',signal:AbortSignal.timeout(8000)});
+      if (!next.ok) throw new RealtimeUnavailableError('realtime credential refresh failed');
+      const fresh = await next.json() as {token:string};
+      if (!fresh.token) throw new RealtimeUnavailableError('realtime credential missing');
+      const url = new URL(current, 'https://realtime.invalid');
+      url.searchParams.set('token',fresh.token);
+      return current.startsWith('/') ? url.pathname + url.search : url.href;
+    };
+    return new RealtimeClient({ ...opts, url: sameOrigin, fallbackUrl, model: cfg.model, refreshUrl });
   }
 
   private readonly opts: ResolvedOptions;
@@ -523,7 +533,7 @@ export class RealtimeClient {
         const delay = delays[this.reconnectAttempt++];
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
-          if (this.ws === ws && !this.disposed && !this.intentionalClose) this.connect();
+          if (this.ws === ws && !this.disposed && !this.intentionalClose) void this.reconnectWithCredential(ws);
         }, delay);
       } else {
         this._state = 'error';
@@ -642,6 +652,13 @@ export class RealtimeClient {
         // response.* / session.* / conversation.item.* / input_audio_buffer.committed|cleared 全部忽略
         break;
     }
+  }
+
+  private async reconnectWithCredential(previous: WsLike): Promise<void> {
+    let url = this.currentUrl;
+    try { url = await this.opts.refreshUrl?.(url) ?? url; }
+    catch { /* Bounded reconnect still handles a temporarily unavailable token endpoint. */ }
+    if (this.ws === previous && !this.disposed && !this.intentionalClose) this.connect(url);
   }
 
   /** 字幕完结只上报一次：StepFun 可能同时发 transcript.done 与 text.done。 */
