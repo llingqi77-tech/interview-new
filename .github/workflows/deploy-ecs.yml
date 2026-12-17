@@ -133,11 +133,18 @@ jobs:
           docker pull "$SOURCE"
           if [ "$SOURCE" != "$TARGET" ]; then docker tag "$SOURCE" "$TARGET"; fi
           docker save "$TARGET" | gzip -1 > /tmp/interview-image.tar.gz
+          container=$(docker create "$TARGET")
+          docker cp "$container:/usr/local/bin/interview-server" /tmp/interview-server
+          docker rm "$container"
+          gzip -9 /tmp/interview-server
+          ls -lh /tmp/interview-image.tar.gz /tmp/interview-server.gz
 
       - uses: actions/upload-artifact@v4
         with:
           name: ecs-image-${{ env.DEPLOY_SHA }}
-          path: /tmp/interview-image.tar.gz
+          path: |
+            /tmp/interview-image.tar.gz
+            /tmp/interview-server.gz
           compression-level: 0
           retention-days: 1
 
@@ -187,11 +194,8 @@ jobs:
           name: ecs-image-${{ env.DEPLOY_SHA }}
           path: /tmp/interview-image
 
-      - name: 传输已校验镜像到 ECS
-        run: |
-          set -euo pipefail
-          echo "[load] image bytes: $(wc -c < /tmp/interview-image/interview-image.tar.gz)"
-          cat /tmp/interview-image/interview-image.tar.gz | ssh ecs "gunzip -c | docker load"
+      - name: 传输已校验应用到 ECS
+        run: bash scripts/ecs/transfer-image.sh "${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }}" "${{ env.DEPLOY_SHA }}"
       - name: 执行部署（含健康检查与回滚）
         run: |
           ssh ecs "$APP_DIR/deploy.sh ${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }} ${{ env.DEPLOY_SHA }}"
