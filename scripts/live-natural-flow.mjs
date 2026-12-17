@@ -7,7 +7,7 @@ import {SessionController} from '../src/session/sessionController.ts';
 import {RealtimeClient} from '../src/services/realtimeClient.ts';
 import {VoiceService} from '../src/services/voiceService.ts';
 import {ROLE_CARDS} from '../src/data/roleCards.ts';
-import {createSession} from '../src/api.ts';
+import {createSession,saveReport,updateSessionStatus} from '../src/api.ts';
 import {generateAIReply,generateInterviewReport} from '../src/services/geminiService.ts';
 setDefaultResultOrder('ipv4first');
 const base=process.env.LIVE_BASE_URL||'https://www.groupinterview.online';
@@ -131,6 +131,11 @@ try{
  assert.equal(ttsVoices.size,4,'four role voices requested');
  const report=await generateInterviewReport({format:'lgd',topic,jobTitle:'产品经理',company:'真实语音自动验收',messages:finished.messages,events:finished.events,sessionStartAt:finished.start,durationMs:Date.now()-finished.start,sessionId:session.id});
  assert.ok(Number.isFinite(report.overall_score),'real backend report');
+ assert.equal(await saveReport({sessionId:session.id,report}),true,'report persisted');
+ assert.ok(await updateSessionStatus(session.id,'FINISHED'),'session marked finished');
+ const saved=await fetch('/api/sessions/'+session.id+'/report');
+ assert.equal(saved.status,200,'persisted report can be reloaded');
+
  const result={backend:base,sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
