@@ -3,9 +3,23 @@
   "framework": "vite",
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/realtime.js": {
+      "maxDuration": 800
+    }
+  },
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://groupinterview.online:8443/api/:path*" },
-    { "source": "/healthz", "destination": "https://groupinterview.online:8443/healthz" },
-    { "source": "/((?!assets/|vision/|avatars/).*)", "destination": "/index.html" }
+    {
+      "source": "/api/:path((?!realtime$).*)",
+      "destination": "https://groupinterview.online:8443/api/:path*"
+    },
+    {
+      "source": "/healthz",
+      "destination": "https://groupinterview.online:8443/healthz"
+    },
+    {
+      "source": "/((?!api/|assets/|vision/|avatars/).*)",
+      "destination": "/index.html"
+    }
   ]
 }
