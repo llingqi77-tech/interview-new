@@ -214,6 +214,7 @@ export class SessionController {
 
   dispose(): void {
     this.disposed = true;
+    this.clearRealtimeFinalTimer();
     this.realtimeTried = false;
     this.realtimeGeneration += 1;
     this.turnEpoch += 1;
@@ -246,6 +247,7 @@ export class SessionController {
   async finishSession(): Promise<void> {
     if (this.finished || this.disposed) return;
     this.finished = true;
+    this.clearRealtimeFinalTimer();
     // 让所有在途 LLM 回合失效：结束后不得再落台词/播报，也不得混进报告
     this.turnEpoch += 1;
     this.clearScheduledTurn();
@@ -273,8 +275,10 @@ export class SessionController {
         console.log('[session] AI 回合已过期（打断/换阶段/结束），丢弃本次台词');
         return;
       }
-      this.commitAiUtterance(card, speakerKind, phaseAtStart, spoken);
       await this.playAiLine(card, spoken);
+      stale = epoch !== this.turnEpoch;
+      // Never feed an unplayed draft back into the shared discussion or report.
+      if (!stale && !this.disposed && !this.finished) this.commitAiUtterance(card, speakerKind, phaseAtStart, spoken);
     } catch (err) {
       console.error('AI 发言失败，使用兜底台词继续:', err);
       // 降级保护：LLM 异常时用兜底台词把流程接下去，讨论不中断
@@ -329,6 +333,7 @@ export class SessionController {
    * 400ms 确认窗与 800ms 冷却在 RealtimeClient 侧完成。
    */
   onUserVadStart(): void {
+    this.clearRealtimeFinalTimer();
     this.userVadStartedAt = Date.now();
     const interruptedCharId = this.snap.speakingCharId ?? this.snap.activeCharId;
     const isBargeIn = Boolean(interruptedCharId) || this.snap.isGenerating;
@@ -351,6 +356,17 @@ export class SessionController {
   }
 
   onUserVadStop(): void {
+    // Keep the floor reserved until final ASR, otherwise the scheduler answers stale history.
+    if (this.isRealtimeActive() && this.snap.userSpeaking) {
+      this.clearRealtimeFinalTimer();
+      this.realtimeFinalTimer = setTimeout(() => {
+        this.realtimeFinalTimer = null;
+        if (this.disposed || this.finished) return;
+        this.store.set({userSpeaking:false,recordingHint:'识别超时，请重说或改用文字输入。'});
+        this.scheduleNextTurn();
+      }, 12000);
+      return;
+    }
     if (this.snap.userSpeaking) this.store.set({ userSpeaking: false });
   }
 
@@ -419,7 +435,7 @@ export class SessionController {
     if (this.format === 'lgd') {
       for (const card of this.deps.roles) {
         const text = this.introduction(card);
-        if (text) this.voice?.prepareIntro(text, { voiceId: card.voice.voice_id, rate: card.voice.rate });
+        if (text) this.voice?.prepareIntro(text, { voiceId: this.ttsVoiceFor(card.id), rate: card.voice.rate });
       }
     }
     // 开场语阶段不设倒计时：主持人说完开场语即进入自我介绍
@@ -465,11 +481,52 @@ export class SessionController {
     this.onStageEnter(next.id);
   }
 
+  private ttsVoiceFor(roleId: string): string {
+    const index = this.deps.roles.findIndex(role => role.id === roleId);
+    return index < 0 ? 'Serena' : ['Ethan', 'Cherry', 'Chelsie'][index % 3];
+  }
+
+  private realtimeFinalTimer: ReturnType<typeof setTimeout> | null = null;
+  private clearRealtimeFinalTimer(): void {
+    if (this.realtimeFinalTimer) clearTimeout(this.realtimeFinalTimer);
+    this.realtimeFinalTimer = null;
+  }
+  private realtimeCanListen(): boolean {
+    const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    return this.snap.micOn && phase.allowSpeech &&
+      (phase.id !== 'INTRO' || currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user');
+  }
+  private syncRealtimeInput(): void {
+    const ear = this.realtime;
+    if (!ear) return;
+    ear.setMuted(!this.realtimeCanListen());
+    if (typeof ear.setSilenceDuration === 'function') {
+      const ms = currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'SUMMARY' ? 8000 : 3000;
+      if (ms !== this.realtimeSilenceMs) { ear.setSilenceDuration(ms); this.realtimeSilenceMs = ms; }
+    }
+  }
+  private realtimeSilenceMs = 0;
   private recognized = '';
 
   async toggleRecording(): Promise<void> {
+    if (this.finished || this.disposed || this.snap.transcribing || this.snap.realtimeStatus === 'connecting') return;
+    if (this.snap.micOn && this.realtime) {
+      this.store.set({micOn:false, userSpeaking:false, recordingHint:''});
+      this.clearRealtimeFinalTimer();
+      this.syncRealtimeInput();
+      this.scheduleNextTurn();
+      return;
+    }
+    if (!this.snap.micOn && this.snap.realtimeStatus !== 'fallback') {
+      const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+      if (!phase.allowSpeech || (phase.id === 'INTRO' && currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) !== 'user')) return;
+      this.store.set({micOn:true, recordingHint:'正在连接实时语音…'});
+      await this.initRealtime();
+      if (this.realtime) { this.syncRealtimeInput(); return; }
+      this.store.set({micOn:false,recordingHint:''});
+    }
     const voice = this.voice;
-    if (!voice || this.finished || this.disposed || this.snap.transcribing) return;
+    if (!voice) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     if (!this.snap.micOn) {
       if (phase.id === 'OPENING' || phase.id === 'READING' ||
@@ -534,13 +591,20 @@ export class SessionController {
     const now = Date.now();
     const before = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     if (this.snap.transcribing) return;
-    if (this.snap.micOn) {
+    this.syncRealtimeInput();
+    if (this.snap.micOn && !this.isRealtimeActive()) {
       const limit = before.id === 'INTRO'
         ? this.phaseRef.openingStartedAt + INTRO_TURN_MS
         : this.phaseRef.phaseStartedAt + before.durationMs;
       if (now >= limit) void this.toggleRecording();
       return;
     }
+    // A deadline must not discard the user's last sentence while ASR is finalizing.
+    // Bound the grace period so a broken upstream cannot freeze the session.
+    const deadline = before.id === 'INTRO'
+      ? this.phaseRef.openingStartedAt + INTRO_TURN_MS
+      : this.phaseRef.phaseStartedAt + before.durationMs;
+    if (this.isRealtimeActive() && this.snap.userSpeaking && now < deadline + 12000) return;
     if (this.advancePhaseClock(now)) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     if (phase.id === 'OPENING') return;
@@ -647,7 +711,7 @@ export class SessionController {
     }
     if (speaker) {
       return this.voice?.speak(msg.content, {
-        voiceId: speaker.voice.voice_id,
+        voiceId: this.ttsVoiceFor(speaker.id),
         rate: key === 'open->opening' || key === 'opening->intro' ? 1 : speaker.voice.rate,
         emotion: 'neutral',
         instruction: '沉稳清晰，主持人语气',
@@ -813,7 +877,7 @@ export class SessionController {
 
   private canStartAiTurn(card: RoleCard, force?: boolean): boolean {
     if (this.finished || this.disposed || !card?.id) return false;
-    if (this.snap.micOn || this.snap.transcribing || this.generating.has(card.id)) return false;
+    if ((this.snap.micOn && !this.isRealtimeActive()) || this.snap.userSpeaking || this.snap.transcribing || this.generating.has(card.id)) return false;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     return phase.allowSpeech || Boolean(force);
   }
@@ -924,7 +988,7 @@ export class SessionController {
       }),
     );
     this.turn = registerSpeak(this.turn, card.id, endedAt);
-    this.grantSpeakWindow(card.id, endedAt + estimateSpeechMs(spoken.content));
+    this.grantSpeakWindow(card.id, endedAt);
     this.pushEvents([speakGrantEvent(card.id, this.elapsedAt(endedAt))]);
     if (speakerKind === 'candidate' && phase.id === 'FREE_DISCUSSION' && !this.summarizerId && detectSummaryIntent(spoken.content)) {
       this.summarizerId = card.id;
@@ -952,7 +1016,7 @@ export class SessionController {
     this.store.set({ speakingCharId: card.id });
     try {
       await this.voice?.speak(spoken.content, {
-        voiceId: card.voice.voice_id,
+        voiceId: this.ttsVoiceFor(card.id),
         rate: card.voice.rate,
         emotion: spoken.result.emotion,
         instruction: spoken.result.stepfun_tts_instruction,
@@ -1060,13 +1124,23 @@ export class SessionController {
       speakers: collectVoiceSpeakers(this.format, this.deps.roles),
       // AI 角色播报走 Qwen HTTP TTS；保留一条 Realtime 耳会话处理 VAD 与转写。
       enableMouths: false,
-      createClient: create,
+      createClient: opts => create({...opts, silenceDurationMs:3000, confirmWindowMs:160, cooldownMs:250}),
       createLanes: this.deps.createVoiceLanes,
       onMouthPlayback: (roleId, speaking) => this.onMouthPlayback(roleId, speaking),
       earEvents: {
-        onVadStart: () => this.onUserVadStart(),
-        onVadStop: () => this.onUserVadStop(),
+        onReady: () => {
+          if (this.disposed || generation !== this.realtimeGeneration) return;
+          this.store.set({realtimeStatus:'active',recordingHint:''});
+          this.syncRealtimeInput();
+        },
+        onVadStart: () => { if (this.realtimeCanListen()) this.onUserVadStart(); },
+        onVadStop: () => { if (this.realtimeCanListen()) this.onUserVadStop(); },
         onUserTranscript: ({ text, isFinal }) => {
+          if (this.disposed || this.finished || generation !== this.realtimeGeneration || !this.realtimeCanListen()) return;
+          if (!isFinal) { this.store.set({recordingHint:text,userSpeaking:true}); return; }
+          this.clearRealtimeFinalTimer();
+          this.store.set({recordingHint:'',userSpeaking:false});
+          if (!text.trim()) { this.scheduleNextTurn(); return; }
           if (isFinal) {
             console.info('[voice-metrics] asr_final', {
               path: 'stepfun_realtime',
@@ -1076,7 +1150,10 @@ export class SessionController {
             this.sendUserSpeech(text);
           }
         },
-        onError: (error) => console.error('Realtime 错误:', error.code, error.message),
+        onError: (error) => {
+          console.error('Realtime 错误:', error.code, error.message);
+          this.handleEarClosed(generation);
+        },
         onClose: () => this.handleEarClosed(generation),
       },
     });
@@ -1090,12 +1167,13 @@ export class SessionController {
     }
     this.router = router;
     this.realtime = router.ear;
+    this.realtimeSilenceMs = 0;
     // 耳会话接管麦克风：作废在途按键 ASR，避免双份转写/录音常亮
     this.voice?.cancelAsr();
     this.store.set({ userSpeaking: false });
-    router.ear.setMuted(!this.snap.micOn);
+    this.syncRealtimeInput();
     router.start();
-    this.store.set({ realtimeStatus: 'active' });
+    this.store.set({ realtimeStatus: router.ear.state === 'open' ? 'active' : 'connecting' });
     console.info('[voice-metrics] realtime_path_active', { input: 'stepfun_realtime', output: 'qwen_tts_http_sse' });
   }
 
@@ -1104,7 +1182,7 @@ export class SessionController {
     console.warn('Realtime 不可用，退回按键说话:', err instanceof Error ? err.message : err);
     this.router = null;
     this.realtime = null;
-    this.store.set({ realtimeStatus: 'fallback' });
+    this.store.set({ realtimeStatus: 'fallback', micOn:false, userSpeaking:false });
     console.info('[voice-metrics] realtime_path_fallback', { reason: err instanceof Error ? err.message : String(err) });
   }
 
@@ -1114,7 +1192,8 @@ export class SessionController {
     this.router = null;
     this.realtime = null;
     this.realtimeSpeakingCharId = null;
-    this.store.set({ realtimeStatus: 'fallback', userSpeaking: false, speakingCharId: null });
+    this.clearRealtimeFinalTimer();
+    this.store.set({ realtimeStatus: 'fallback', micOn:false, userSpeaking: false, speakingCharId: null,recordingHint:'实时语音已断开，请重新点击使用按次录音。' });
     dying?.dispose();
   }
 

@@ -440,3 +440,38 @@ test('上游 error 事件：response.cancel 噪音吞掉；server_error 上抛 o
   assert.deepEqual(h.events.log, ['error:request_params_invalid', 'error:server_error']);
   h.client.dispose();
 });
+
+test('ear streams revised input text and deduplicates final utterance ids',async()=>{
+ const h=await makeClient({channel:'ear'});
+ h.client.start();h.sockets[0].open();
+ const ws=h.sockets[0];
+ ws.emit({type:'conversation.item.input_audio_transcription.delta',item_id:'u1',delta:'我建议'});
+ ws.emit({type:'conversation.item.input_audio_transcription.delta',item_id:'u1',delta:'会员预约'});
+ assert.ok(h.events.log.includes('transcript:我建议会员预约:false'));
+ ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'u1',transcript:'我建议会员预约'});
+ ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'u1',transcript:'我建议会员预约'});
+ assert.equal(h.events.log.filter(x=>x==='transcript:我建议会员预约:true').length,1);
+ h.client.dispose();
+});
+
+
+test('input readiness is reported after microphone setup, never at websocket upgrade',async()=>{
+ let ready=0;
+ const h=await makeClient({events:{onVadStart(){},onVadStop(){},onUserTranscript(){},onError(){},onClose(){},onReady(){ready++}}});
+ h.client.start();h.sockets[0].open(false);
+ assert.equal(ready,0);
+ h.sockets[0].emit({type:'session.created'});
+ await new Promise(r=>setTimeout(r,0));
+ assert.equal(ready,1);
+ h.client.dispose();
+});
+
+test('muting releases the capture device and unmuting reacquires exactly one input',async()=>{
+ const h=await makeClient({channel:'ear'});
+ h.client.start();h.sockets[0].open();await new Promise(r=>setTimeout(r,0));
+ h.client.setMuted(true);
+ assert.equal(h.frames.filter(v=>v==='__mic_stopped__').length,1);
+ h.client.setMuted(false);await new Promise(r=>setTimeout(r,0));
+ assert.equal(h.frames.filter(v=>v==='__mic_started__').length,2);
+ h.client.dispose();
+});

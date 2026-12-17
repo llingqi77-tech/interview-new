@@ -59,6 +59,8 @@ export interface InterviewRoomProps {
   listening?: boolean;
   /** 实时识别中的半成品文本 */
   partialText?: string;
+  continuousVoice?: boolean;
+  voiceConnecting?: boolean;
   onSend: (text: string) => void;
   transcribing?: boolean;
   /** 语音输入按钮（开始/停止录音）；AI 正在发言时同一按钮先打断再录音 */
@@ -189,7 +191,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
   const {
     format, phase, topic, keyPoints, messages, roles, interviewers,
     speakingRight, inputMode, thinking, streaming,
-    transcribing, cameraOn, textInputOpen, degraded, speakingId, canSkipAiIntro, listening, partialText,
+    transcribing, cameraOn, textInputOpen, degraded, speakingId, canSkipAiIntro, listening, partialText, continuousVoice, voiceConnecting,
     onSend, onVoiceInput, onTyping, onToggleCamera, onToggleTextInput, onEnd, onViewTopic, onSkipAiIntro,
     onSkipReading,
   } = props;
@@ -359,7 +361,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
 
 
           <div className="room-speaking text-xs text-muted" data-testid="speaking-right" data-kind={speakingRight.kind}>
-            {transcribing ? '正在转写…' : listening ? '正在录音，点击结束发言后提交' :
+            {voiceConnecting ? '正在连接实时语音…' : transcribing ? '正在转写…' : listening ? (continuousVoice ? '麦克风已开启，说完停顿后自动发送，可直接插话' : '正在录音，点击结束发言后提交') :
               opening && !opening.allDone ? (opening.isUser ? '请你先自我介绍' : `${opening.speakerName} 正在自我介绍`) : speakingRight.label}
           </div>
 
@@ -403,7 +405,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
             </button>
             {inputMode !== 'text' && <button
               type="button"
-              disabled={Boolean(locked)}
+              disabled={Boolean(voiceConnecting || (locked && !listening))}
               aria-pressed={Boolean(listening)}
               onClick={onVoiceInput}
               data-listening={listening ? 'true' : 'false'}
@@ -412,7 +414,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
               }`}
               title={INPUT_MODE_LABELS[inputMode]}
             >
-              {transcribing ? '转写中…' : listening ? '结束发言' : interrupting && !locked ? '抢话并发言' : '开始发言'}
+              {voiceConnecting ? '连接中…' : transcribing ? '转写中…' : listening ? (continuousVoice ? '关闭麦克风' : '结束发言') : interrupting && !locked ? '抢话并发言' : '开始发言'}
             </button>}
             <button
               type="button"

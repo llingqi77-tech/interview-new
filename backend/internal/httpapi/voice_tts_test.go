@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"interview/backend/internal/config"
 	"interview/backend/internal/hot"
 	"io"
@@ -60,5 +61,30 @@ func TestManualRecording(t *testing.T) {
 	s.handleASR(w, httptest.NewRequest("POST", "/api/asr", strings.NewReader(`{"audio":"`+audio+`"}`)))
 	if !strings.Contains(w.Body.String(), "大家好") {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestRoleVoicesReachGatewayAndCacheSeparately(t *testing.T) {
+	t.Setenv("OPENAI_NEXT_API_KEY", "test")
+	previous := http.DefaultClient
+	defer func() { http.DefaultClient = previous }()
+	voices := []string{}
+	http.DefaultClient = &http.Client{Transport: voiceTransport(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		json.Unmarshal(raw, &payload)
+		voices = append(voices, payload["voice"].(string))
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"audio/mpeg"}}, Body: io.NopCloser(strings.NewReader("ID3audio"))}, nil
+	})}
+	s := &Server{Config: config.NewStore(""), Limiter: hot.NewLimiter()}
+	for _, voice := range []string{"Serena", "Ethan", "Cherry", "Chelsie", "Serena"} {
+		w := httptest.NewRecorder()
+		s.handleTTS(w, httptest.NewRequest("POST", "/api/tts", strings.NewReader(`{"text":"`+hostWelcome+`","voice_id":"`+voice+`"}`)))
+		if w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	if strings.Join(voices, ",") != "Serena,Ethan,Cherry,Chelsie" {
+		t.Fatalf("role voices or cache crossed: %v", voices)
 	}
 }

@@ -240,6 +240,8 @@ test('Realtime 接线：建链成功 → active；最终转写落 user/realtime 
   );
   await c.initRealtime();
   assert.equal(c.store.getSnapshot().realtimeStatus, 'active');
+  c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
+  c.store.set({micOn:true});
   captured.onUserTranscript?.({ text: '我认为要控制成本', isFinal: true });
   const msgs = c.store.getSnapshot().messages;
   assert.equal(msgs.length, 1);

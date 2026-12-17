@@ -73,6 +73,7 @@ export class RealtimeVoiceRouter {
         onUserTranscript: (p) => opts.earEvents.onUserTranscript(p),
         onError: (e) => opts.earEvents.onError(e),
         onClose: () => opts.earEvents.onClose(),
+        onReady: () => opts.earEvents.onReady?.(),
         onAssistantTextDelta: (t) => opts.earEvents.onAssistantTextDelta?.(t),
         onAssistantTextDone: (t) => opts.earEvents.onAssistantTextDone?.(t),
         // 耳会话不代表任何角色的出声，播放态不上抛。

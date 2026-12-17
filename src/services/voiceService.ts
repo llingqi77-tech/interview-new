@@ -34,6 +34,10 @@ import { readSseStream } from './sse.ts';
 
 
 
+export function audioCacheKey(text: string, opts: SpeakOptions): string {
+  return JSON.stringify([text, opts.voiceId, opts.rate ?? 1, opts.instruction ?? null]);
+}
+
 function requestAudio(text: string, opts: SpeakOptions, signal?: AbortSignal) {
   return fetch('/api/tts', {
     method: 'POST', signal,
@@ -48,11 +52,13 @@ const openingAudio = new Map<string, Promise<ArrayBuffer | null>>();
 export function preloadOpening() {
   for (const key of ['open->opening', 'opening->intro']) {
     const text = LGD_SCRIPTS[key];
-    if (openingAudio.has(text)) continue;
-    const clip = requestAudio(text, { voiceId: 'elegantgentle-female' }, AbortSignal.timeout(30000))
+    const opts = {voiceId: 'Serena', rate: 1};
+    const cacheKey = audioCacheKey(text, opts);
+    if (openingAudio.has(cacheKey)) continue;
+    const clip = requestAudio(text, opts, AbortSignal.timeout(30000))
       .then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
-    openingAudio.set(text, clip);
-    void clip.then(data => { if (!data) openingAudio.delete(text); });
+    openingAudio.set(cacheKey, clip);
+    void clip.then(data => { if (!data) openingAudio.delete(cacheKey); });
   }
 }
 
@@ -457,7 +463,7 @@ export class VoiceService {
     // 若 init 已在探测中，先等它完成再播报：否则首次播报会用未验证的默认输出模式，
     // TTS 探活失败时第一段音频被静默丢弃，表现为「开场语没声、直接跳过」。
     const requestId = ++this.playbackRequestId;
-    if (this.initPromise && !openingAudio.has(text)) await this.initPromise;
+    if (this.initPromise && !openingAudio.has(audioCacheKey(text, opts))) await this.initPromise;
     if (requestId !== this.playbackRequestId) return;
     const chunks = splitForQwenTts(text, 520);
     for (const chunk of chunks) {
@@ -473,9 +479,9 @@ export class VoiceService {
   private preloadAbort = new AbortController();
 
   prepareIntro(text: string, opts: SpeakOptions) {
-    if (this.outputMode !== 'qwen-tts' || this.prepared.has(text)) return;
+    if (this.outputMode !== 'qwen-tts' || this.prepared.has(audioCacheKey(text, opts))) return;
     const signal = AbortSignal.any([this.preloadAbort.signal, AbortSignal.timeout(35000)]);
-    this.prepared.set(text, requestAudio(text, opts, signal)
+    this.prepared.set(audioCacheKey(text, opts), requestAudio(text, opts, signal)
       .then(async r => r.ok ? new Response(await r.arrayBuffer()) : null).catch(() => null));
   }
 
@@ -497,9 +503,9 @@ export class VoiceService {
       this.nextStartTime = this.audioCtx.currentTime;
 
       // /api/tts 服务端代理（C9：前端不持 key）：PCM 24kHz s16le base64 SSE 流
-      const ready = this.prepared.get(text);
-      this.prepared.delete(text);
-      const host = openingAudio.get(text);
+      const ready = this.prepared.get(audioCacheKey(text, opts));
+      this.prepared.delete(audioCacheKey(text, opts));
+      const host = openingAudio.get(audioCacheKey(text, opts));
       const data = host ? await host : null;
       const cached = data ? new Response(data) : ready ? await ready : null;
       if (this.speechChain !== generation) { stale = true; return; }
