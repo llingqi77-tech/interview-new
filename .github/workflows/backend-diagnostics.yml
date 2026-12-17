@@ -29,7 +29,7 @@ jobs:
           cd /opt/interview
           docker compose --env-file deploy.env ps
           echo VOICE_MODEL
-          docker compose --env-file deploy.env exec -T app sh -c 'printenv QWEN_TTS_MODEL QWEN_TTS_VOICE' || true
+          docker compose --env-file deploy.env exec -T app sh -c 'printenv QWEN_TTS_MODEL QWEN_TTS_VOICE' < /dev/null || true
           python3 - <<'VOICEPY'
           import json,subprocess,urllib.request,urllib.error
           container=subprocess.check_output(['docker','compose','--env-file','deploy.env','ps','-q','app'],text=True).strip()
@@ -72,6 +72,7 @@ jobs:
             echo "$url"
             curl -sS --max-time 15 -w '\nHTTP %{http_code}\n' "$url" || true
           done
+
 
 
 
