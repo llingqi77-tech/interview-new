@@ -124,6 +124,23 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+
+      - name: 导出同一份已发布镜像
+        run: |
+          set -euo pipefail
+          SOURCE="${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+          TARGET="${{ steps.meta.outputs.image_pull }}:${{ steps.meta.outputs.tag }}"
+          docker pull "$SOURCE"
+          if [ "$SOURCE" != "$TARGET" ]; then docker tag "$SOURCE" "$TARGET"; fi
+          docker save "$TARGET" | gzip -1 > /tmp/interview-image.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ecs-image-${{ env.DEPLOY_SHA }}
+          path: /tmp/interview-image.tar.gz
+          compression-level: 0
+          retention-days: 1
+
   deploy:
     name: 部署到 ECS
     needs: build
@@ -165,23 +182,16 @@ jobs:
           ssh ecs "chmod +x $APP_DIR/deploy.sh"
 
 
-      - name: 传输镜像到 ECS（SSH 直灌，绕开 GHCR 的大陆网络）
+      - uses: actions/download-artifact@v4
+        with:
+          name: ecs-image-${{ env.DEPLOY_SHA }}
+          path: /tmp/interview-image
+
+      - name: 传输已校验镜像到 ECS
         run: |
-          # 大陆机房从 GHCR 拉 blob 时好时坏（同一天实测 5KB/s 与 3.4MB/s 并存，
-          # 个别层反复 Retrying）。改用已验证的 SSH 通道直接灌镜像：
-          # buildx 缓存命中后本地出 tar → gzip → SSH 流式 docker load。
           set -euo pipefail
-          IMAGE="${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }}"
-          docker buildx create --use --name ci-load >/dev/null
-          docker buildx build \
-            --file ./backend/Dockerfile \
-            --tag "$IMAGE" \
-            --cache-from type=gha \
-            --output type=docker,dest=/tmp/interview-image.tar \
-            .
-          gzip -1 /tmp/interview-image.tar
-          echo "[load] tar 大小：$(du -h /tmp/interview-image.tar.gz | cut -f1)"
-          cat /tmp/interview-image.tar.gz | ssh ecs "gunzip -c | docker load"
+          echo "[load] image bytes: $(wc -c < /tmp/interview-image/interview-image.tar.gz)"
+          cat /tmp/interview-image/interview-image.tar.gz | ssh ecs "gunzip -c | docker load"
       - name: 执行部署（含健康检查与回滚）
         run: |
           ssh ecs "$APP_DIR/deploy.sh ${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }} ${{ env.DEPLOY_SHA }}"

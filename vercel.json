@@ -3,19 +3,21 @@
   "framework": "vite",
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
+  "regions": [
+    "hkg1"
+  ],
   "functions": {
     "api/realtime.js": {
+      "maxDuration": 300
+    },
+    "api/[...path].js": {
       "maxDuration": 300
     }
   },
   "rewrites": [
     {
-      "source": "/api/:path((?!realtime$).*)",
-      "destination": "https://groupinterview.online:8443/api/:path*"
-    },
-    {
       "source": "/healthz",
-      "destination": "https://groupinterview.online:8443/healthz"
+      "destination": "/api/healthz"
     },
     {
       "source": "/((?!api/|assets/|vision/|avatars/).*)",
@@ -23,4 +25,3 @@
     }
   ]
 }
-

@@ -95,7 +95,7 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
 
   const topicLabel = LGD_TOPIC_TYPES.find((t) => t.id === topicType)?.label ?? '商业案例';
   const formatLabel = format === 'lgd' ? '无领导小组讨论' : '结构化单面';
-  const durationLabel = format === 'lgd' ? '约 21 分钟' : '约 12 分钟';
+  const durationLabel = format === 'lgd' ? '约 23 分钟' : '约 12 分钟';
 
   return (
     <div className="setup-page">
@@ -219,4 +219,5 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
 };
 
 export default SetupForm;
+
 

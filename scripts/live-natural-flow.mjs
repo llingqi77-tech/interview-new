@@ -7,12 +7,12 @@ import {SessionController} from '../src/session/sessionController.ts';
 import {RealtimeClient} from '../src/services/realtimeClient.ts';
 import {VoiceService} from '../src/services/voiceService.ts';
 import {ROLE_CARDS} from '../src/data/roleCards.ts';
-import {createSession} from '../src/api.ts';
+import {createSession,saveReport,updateSessionStatus} from '../src/api.ts';
 import {generateAIReply,generateInterviewReport} from '../src/services/geminiService.ts';
 setDefaultResultOrder('ipv4first');
 const base=process.env.LIVE_BASE_URL||'https://www.groupinterview.online';
 const realFetch=globalThis.fetch;
-globalThis.fetch=(url,opts={})=>realFetch(new URL(url,base),{...opts,signal:opts.signal??AbortSignal.timeout(90000)});
+globalThis.fetch=(url,opts={})=>realFetch(new URL(url,base).href,{...opts,signal:opts.signal??AbortSignal.timeout(90000)});
 globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
 let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0;
@@ -36,11 +36,11 @@ class ClockAudioContext {
 }
 globalThis.AudioContext=ClockAudioContext;
 // Hardware boundary only: production VoiceService still fetches, decodes, queues and interrupts real provider audio.
-VoiceService.prototype.init=async function(){this.outputMode='qwen-tts';return{inputMode:'stepfun-asr',outputMode:'qwen-tts',hasMediaDevices:true,hasWebSpeech:false,hasSpeechSynthesis:false,isIOS:false}};
+VoiceService.prototype.init=async function(){this.inputMode='stepfun-asr';this.outputMode='qwen-tts';this.caps={inputMode:'stepfun-asr',outputMode:'qwen-tts',hasMediaDevices:true,hasWebSpeech:false,hasSpeechSynthesis:false,isIOS:false};return this.caps};
 const originalSpeak=VoiceService.prototype.speak;
-VoiceService.prototype.speak=function(text,opts){ttsVoices.add(opts.voiceId);return originalSpeak.call(this,text,opts)};
+VoiceService.prototype.speak=async function(text,opts){ttsVoices.add(opts.voiceId);await originalSpeak.call(this,text,opts);assert.equal(this.outputMode,'qwen-tts','real provider audio must not silently fall back')};
 const tick=setInterval(()=>{frameReceiver?.((frames.shift()??Buffer.alloc(4800)).toString('base64'))},100);
-async function userClip(text){
+async function synthesize(text){
  const res=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,voice_id:'Ethan',rate:1})});
  assert.equal(res.status,200,'user speech synthesis');
  const chunks=[];
@@ -52,6 +52,14 @@ async function userClip(text){
   if(event==='delta'&&data.audio)chunks.push(data.encoding==='encoded'?decode(Buffer.from(data.audio,'base64')):Buffer.from(data.audio,'base64'));
  }
  assert.ok(chunks.length,'provider must produce user audio');const pcm=Buffer.concat(chunks);
+ return pcm;
+}
+const clipCache=new Map();
+let inputIndex=0;
+async function userClip(text){
+ const pcm=await(clipCache.get(text)??synthesize(text));
+ const header=Buffer.alloc(44);header.write('RIFF');header.writeUInt32LE(pcm.length+36,4);header.write('WAVEfmt ',8);header.writeUInt32LE(16,16);header.writeUInt16LE(1,20);header.writeUInt16LE(1,22);header.writeUInt32LE(24000,24);header.writeUInt32LE(48000,28);header.writeUInt16LE(2,32);header.writeUInt16LE(16,34);header.write('data',36);header.writeUInt32LE(pcm.length,40);
+ writeFileSync(out+'/input-'+(++inputIndex)+'.wav',Buffer.concat([header,pcm]));
  for(let i=0;i<pcm.length;i+=4800){const frame=Buffer.alloc(4800);pcm.copy(frame,0,i,i+4800);frames.push(frame)}
  return pcm.length/48000;
 }
@@ -62,6 +70,19 @@ async function say(text){
  await wait(()=>finals.length>before,'ASR final: '+text,Math.max(30000,seconds*1000+22000));
  assert.ok(finals.at(-1).length>3,'nonempty recognized speech');await sleep(400);
 }
+if(process.env.LIVE_ASR_ONLY==='1'){
+ const client=await RealtimeClient.create({channel:'ear',silenceDurationMs:3000,
+  wsFactory:url=>new WebSocket(new URL(url,base)),
+  micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}},
+  events:{onVadStart(){console.log('[vad] start')},onVadStop(){console.log('[vad] stop')},
+   onUserTranscript:p=>{console.log('[asr]',JSON.stringify(p));if(p.isFinal)finals.push(p.text)},
+   onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e))},onClose(){},onReady(){console.log('[asr] ready')}}});
+ try{client.start();await wait(()=>frameReceiver,'microphone',20000);await say('我们建议在同一部剧内随机分组，观察净续费率。');assert.equal(realtimeErrors.length,0);console.log('[ASR-PASS]',JSON.stringify(finals))}
+ finally{client.dispose();clearInterval(tick)}
+ process.exit(0);
+}
+const userTexts=["大家好，我叫张三，主要负责用户研究和实验设计。", "建议先对齐续费目标，聚焦经常追剧的会员用户，选择剧集更新预约提醒。", "我补充一下，我们应该在同一部剧内随机分组，避免热门剧影响结果。", "我愿意代表小组汇报，关注净续费率，同时观察退款和投诉。", "我们选择剧集更新预约提醒，面向经常追剧的会员，在同一部剧内随机分组，对比净续费率，退款率和投诉率作为护栏。谢谢。", "为了控制热门剧的偏差，我们会按同一部剧分层随机，观察四周，预先约定最小样本量。", "如果置信区间包含零，我们就继续收集样本，不宣布功能有效，也不立即全量发布。"];
+for(const text of userTexts){clipCache.set(text,await synthesize(text));console.log('[prepared-human-audio]',clipCache.size)}
 const roles=ROLE_CARDS.slice(0,3);
 const topic='某视频平台希望提高会员续费率。请设计一个会员功能和验证方案，并明确目标用户、核心指标和风险护栏。';
 const session=await createSession({company:'真实语音自动验收',jobTitle:'产品经理',topic,roles:roles.map(r=>r.id),format:'lgd',voiceEnabled:true,cameraEnabled:false});
@@ -102,6 +123,7 @@ try{
  await say('如果置信区间包含零，我们就继续收集样本，不宣布功能有效，也不立即全量发布。');
  await wait(()=>finished,'interview completed',30000);
  assert.equal(realtimeErrors.length,0,'no provider/session errors');
+ assert.equal(controller.store.getSnapshot().degraded,false,'no scripted LLM fallback');
  assert.ok(replyCount>=5,'real LLM dialogue');
  assert.equal(finals.length,7,'all seven real audio turns transcribed');
  assert.equal(finished.messages.filter(m=>m.senderId==='user').length,7);
@@ -109,9 +131,15 @@ try{
  assert.equal(ttsVoices.size,4,'four role voices requested');
  const report=await generateInterviewReport({format:'lgd',topic,jobTitle:'产品经理',company:'真实语音自动验收',messages:finished.messages,events:finished.events,sessionStartAt:finished.start,durationMs:Date.now()-finished.start,sessionId:session.id});
  assert.ok(Number.isFinite(report.overall_score),'real backend report');
+ assert.equal(await saveReport({sessionId:session.id,report}),true,'report persisted');
+ assert.ok(await updateSessionStatus(session.id,'FINISHED'),'session marked finished');
+ const saved=await fetch('/api/sessions/'+session.id+'/report');
+ assert.equal(saved.status,200,'persisted report can be reloaded');
+
  const result={backend:base,sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
-}finally{unsub();controller.dispose();clearInterval(tick)}
+}finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
+
 
 
 
