@@ -268,7 +268,7 @@ export class RealtimeClient {
   private localBargeHandler: (() => void) | null = null;
 
   private constructor(
-    opts: RealtimeClientOptions & { url: string; fallbackUrl?: string | null; model: string }
+    opts: RealtimeClientOptions & { url: string; fallbackUrl?: string | null; model: string; refreshUrl?: (url: string) => Promise<string> }
   ) {
     this.events = opts.events;
     this.channel = opts.channel ?? 'duplex';
@@ -878,3 +878,4 @@ class MicTapProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('mic-tap', MicTapProcessor);
 `;
+
