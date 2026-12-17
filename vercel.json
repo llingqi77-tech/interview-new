@@ -4,7 +4,7 @@
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
   "regions": [
-    "hkg1"
+    "iad1"
   ],
   "functions": {
     "api/realtime.js": {
@@ -25,3 +25,4 @@
     }
   ]
 }
+

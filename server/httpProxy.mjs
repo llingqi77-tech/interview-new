@@ -1,7 +1,8 @@
 import https from 'node:https';
 import http from 'node:http';
+import {backendLookup} from './backendLookup.mjs';
 const skip=new Set(['host','connection','keep-alive','transfer-encoding','upgrade','proxy-authenticate','proxy-authorization','te','trailer']);
-const agent=new https.Agent({keepAlive:true,maxSockets:64,family:4});
+const agent=new https.Agent({keepAlive:true,maxSockets:64,family:4,lookup:backendLookup});
 export function createHttpProxy({upstreamBase='https://groupinterview.online:8443'}={}){
  return function proxy(req,res){
   const incoming=new URL(req.url,'https://www.groupinterview.online');
@@ -19,9 +20,10 @@ export function createHttpProxy({upstreamBase='https://groupinterview.online:844
    reply.on('error',()=>res.destroy());
   });
   upstream.setTimeout(120000,()=>upstream.destroy(new Error('upstream timeout')));
-  upstream.on('error',()=>{if(!res.headersSent){res.writeHead(502,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'BACKEND_CONNECTION_ERROR',message:'后端连接暂时不可用，请重试'}))}else res.destroy()});
+  upstream.on('error',(error)=>{console.error('[backend-error]',{code:error.code??error.name});if(!res.headersSent){res.writeHead(502,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'BACKEND_CONNECTION_ERROR',message:'后端连接暂时不可用，请重试'}))}else res.destroy()});
   req.on('aborted',()=>upstream.destroy());res.on('close',()=>{if(!res.writableEnded)upstream.destroy()});
   if(body)upstream.end(body);else req.pipe(upstream);
  };
 }
+
 
