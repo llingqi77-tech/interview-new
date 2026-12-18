@@ -34,3 +34,33 @@ scripts/probe-step-output.mjs 直接用生产短时凭证检查四种 StepFun �
 ## 网络证据与限制
 
 同一段音频的两轮对照中，GitHub runner 直连 ECS 完成两次最终转写，IAD 转发第二轮因 upstream backlog 超过 2 MiB 断开。更换上游 WebSocket 库结果相同，已撤回。香港与新加坡区域出现握手超时，HTTP 路由已恢复 IAD。Windows 当前网络直连 8443 被重置，不能把远程 runner 成功表述为所有客户端网络都通过。完整验收必须记录实际 WSS 路径和重试次数。
+
+## 请求路径与角色分工
+
+```mermaid
+flowchart LR
+  B[浏览器：连续采集、播放队列、发言权] -->|短时凭证 WSS，首选| G[Go 后端]
+  B -->|同源 HTTP / SSE| H[Vercel HTTP 代理]
+  B -. WSS 备用 .-> W[Vercel WS 代理]
+  H -->|固定 ECS 地址，校验证书| G
+  W --> G
+  G -->|输入会话，PCM 24 kHz| A[StepFun：ASR / VAD]
+  G -->|角色与追问，SSE| L[既有文字 LLM]
+  G -->|独立输出会话，角色音色| T[StepFun：逐字播报]
+  T -->|PCM 音频增量| G
+  G --> P[(PostgreSQL)]
+```
+
+输入与输出使用不同的连接和取消边界。用户插话先取消当前输出流、按播放进度提交已播前缀，再接收最终转写并提交真人发言。取消输出不能向输入会话发送 response.cancel。
+
+## 嵌套 HTTP API
+
+Vercel 原生 Node 函数的方括号动态文件在本部署只匹配一个路径段，原 /api/sessions/{id}/report 请求被平台返回纯文本 NOT_FOUND，尚未进入 Go。现在通过明确的重写进入 api/http-proxy.js；内部 __route 参数会被移除，重写路径只接受受限字符并固定转发到既有 ECS。/api/realtime 保留独立 WebSocket 入口。
+
+已在线核验 /healthz、/api/sessions/0/report、/api/sessions/0 和 /api/avatars/presets。不存在的会话返回 Go 的 JSON 404，与平台路由缺失区分。测试会话 21 的真实报告、8 个维度、7 段真人发言和打断前缀均已保存并重新读取，状态为 FINISHED；该会话有一次文字 LLM 超时兜底，因此不能替代无兜底整场验收。
+
+## 验收与页面保持一致
+
+实音脚本使用 SetupForm 相同的 generateCandidates 与固定种子，包含候选人学校、专业、实习背景；完整传递文字 LLM 的流式回调，统计收到的增量。正常真人回合等待主持提示播完，单独的插话回合仍在候选人播放时注入语音。它检查转写覆盖率、前缀在真人发言之前、报告会话与分数一致，以及七段发言实际落库。
+
+实音工作流串行共享生产语音额度，四音色依次检查，保留发布后的完整验收与手动完整验收。工作流与音频证据可在 [Real voice acceptance](https://github.com/llingqi77-tech/interview-new/actions/workflows/live-voice.yml) 查看；没有 result.json / LIVE-PASS 的失败运行不能算整场通过。
