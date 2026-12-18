@@ -4,7 +4,7 @@
 
 默认语音输入、输出均复用已配置的 StepFun step-audio-2-mini。用户已明确选择替换失效的 OpenAI Next / Qwen 输出通道。文本角色生成与报告仍走既有 LLM 路由，业务数据保存在原 Go / PostgreSQL 后端。
 
-浏览器通过 www 的同源 HTTP/SSE 与 WebSocket 入口访问 Go。Vercel Node 24 转发到固定 ECS IPv4，保留域名 SNI 与证书校验；所有模型密钥只由 Go 使用。WebSocket 每次重连刷新短时凭证，适配 300 秒函数连接期限和超过 15 分钟的练习。
+HTTP/SSE 通过 www 同源入口，由 Vercel Node 24 转到固定 ECS IPv4，并保留域名 SNI 与证书校验。输入 WebSocket 优先使用凭证端点下发的后端 ws_url（生产为 wss://groupinterview.online:8443/api/realtime），不再把静态站的 www 主机名套到 ECS 端口上。直连握手失败后使用 www 同源转发作为备用。所有模型密钥只由 Go 使用，浏览器持短时应用凭证；每次重连刷新凭证。300 秒函数期限只适用于备用链路。
 
 麦克风仅在用户点击后采集。耳会话持续传 PCM 24 kHz / 16-bit，服务端 VAD 与最终转写驱动发言权。讨论停顿 3 秒、汇报停顿 8 秒；等待最终稿时最多保留 12 秒。静音释放采集设备，重连丢失未提交句子时提示重说。AI 打断只取消输出会话，不能把取消指令发送给输入会话；自动语音回复仅在 response.created 后取消。上游 server_error 在每轮成功转写前最多自动恢复两次，耗尽才降级。
 
@@ -30,3 +30,7 @@ scripts/probe-step-output.mjs 直接用生产短时凭证检查四种 StepFun �
 
 完整流程结果以工作流与 result.json 为准；接口握手与单句播报成功不能代替整场验收。
 
+
+## 网络证据与限制
+
+同一段音频的两轮对照中，GitHub runner 直连 ECS 完成两次最终转写，IAD 转发第二轮因 upstream backlog 超过 2 MiB 断开。更换上游 WebSocket 库结果相同，已撤回。香港与新加坡区域出现握手超时，HTTP 路由已恢复 IAD。Windows 当前网络直连 8443 被重置，不能把远程 runner 成功表述为所有客户端网络都通过。完整验收必须记录实际 WSS 路径和重试次数。
