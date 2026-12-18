@@ -13,12 +13,13 @@ const deps = (extra: Partial<SessionDeps> = {}): SessionDeps => ({
 function liveController() {
  let options!: RealtimeClientOptions;
  const muted: boolean[]=[];
+ let earStops=0;
  const c=new SessionController(deps({createRealtimeClient: async o=>{
   options=o;
-  return {state:'open', start(){},dispose(){},setMuted(v:boolean){muted.push(v)},setLocalBargeHandler(){},stopAISpeech(){},isAIPlaying(){return false}, getPlaybackAnalyser(){return null}} as unknown as RealtimeClient;
+  return {state:'open', start(){},dispose(){},setMuted(v:boolean){muted.push(v)},setLocalBargeHandler(){},stopAISpeech(){earStops++},isAIPlaying(){return false}, getPlaybackAnalyser(){return null}} as unknown as RealtimeClient;
  }}));
  c.forcePhaseForTest({format:'lgd',phaseIndex:3,phaseStartedAt:Date.now(),openingIndex:4,openingStartedAt:Date.now(),warned:false,wrapped:false,finished:false});
- return {c,muted,get events(){return options.events}};
+ return {c,muted,get events(){return options.events},get earStops(){return earStops}};
 }
 test('continuous microphone allows AI turns between sentences and keeps final text once',async()=>{
  const h=liveController(); try {
@@ -200,3 +201,10 @@ test('reconnecting after unfinished input releases the floor and asks for a repe
 });
 
 
+
+test('user barge-in stops output without cancelling the live ASR ear',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});h.events.onVadStart();
+  assert.equal(h.earStops,0,'output cancellation must never reach the input-only connection');
+ }finally{h.c.dispose()}
+});

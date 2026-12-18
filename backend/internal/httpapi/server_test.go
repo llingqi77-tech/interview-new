@@ -203,6 +203,26 @@ func TestRealtimeTokenIncludesWSPort(t *testing.T) {
 	}
 }
 
+func TestRealtimeTokenUsesBackendAuthority(t *testing.T) {
+	t.Setenv("STEPFUN_API_KEY", "sk-test-realtime")
+	t.Setenv("REALTIME_WS_PORT", "8443")
+	_, ts := newTestServer(t)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/realtime-token", nil)
+	req.Host = "groupinterview.online:8443"
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["ws_url"] != "wss://groupinterview.online:8443/api/realtime" {
+		t.Fatalf("backend WebSocket authority = %v", body["ws_url"])
+	}
+}
+
 // 配置门控与降级契约。
 func TestDegradationContracts(t *testing.T) {
 	_, ts := newTestServer(t)

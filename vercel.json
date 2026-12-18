@@ -8,10 +8,16 @@
   ],
   "functions": {
     "api/realtime.js": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "regions": [
+        "iad1"
+      ]
     },
     "api/[...path].js": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "regions": [
+        "iad1"
+      ]
     }
   },
   "rewrites": [
@@ -25,4 +31,3 @@
     }
   ]
 }
-

@@ -208,6 +208,7 @@ export class RealtimeClient {
       model: string;
       /** 部署提供的 HTTP/1.1-only WS 端口（生产 Caddy 的 8443） */
       ws_port?: number | string;
+      ws_url?: string;
     };
     const sameOrigin = opts.wsUrl ?? defaultWsUrl(cfg.token);
     const rawPort = typeof cfg.ws_port === 'number' ? cfg.ws_port : Number(cfg.ws_port);
@@ -218,8 +219,10 @@ export class RealtimeClient {
       !opts.wsUrl && wsPort && typeof window !== 'undefined' && window.location.protocol === 'https:'
         ? defaultWsUrl(cfg.token, wsPort)
         : null;
+    const direct = !opts.wsUrl ? configuredWsUrl(cfg.ws_url, cfg.token) : null;
+    const primary = direct ?? sameOrigin;
     const fallbackUrl =
-      opts.wsFallbackUrl ?? (alternate && alternate !== sameOrigin ? alternate : null);
+      opts.wsFallbackUrl ?? (direct ? sameOrigin : alternate && alternate !== sameOrigin ? alternate : null);
     const refreshUrl = async (current: string) => {
       const next = await fetchFn(opts.tokenUrl ?? '/api/realtime-token', {method:'POST',signal:AbortSignal.timeout(8000)});
       if (!next.ok) throw new RealtimeUnavailableError('realtime credential refresh failed');
@@ -229,7 +232,7 @@ export class RealtimeClient {
       url.searchParams.set('token',fresh.token);
       return current.startsWith('/') ? url.pathname + url.search : url.href;
     };
-    return new RealtimeClient({ ...opts, url: sameOrigin, fallbackUrl, model: cfg.model, refreshUrl });
+    return new RealtimeClient({ ...opts, url: primary, fallbackUrl, model: cfg.model, refreshUrl });
   }
 
   private readonly opts: ResolvedOptions;
@@ -244,6 +247,8 @@ export class RealtimeClient {
   private micEchoCancellation: boolean | null = null;
   private readonly playback: RealtimePlayback;
   private muted = false;
+  private inputInFlight = false;
+  private upstreamConfigured = false;
   private inputText = new Map<string, string>();
   private completedInputs = new Set<string>();
   private disposed = false;
@@ -251,6 +256,7 @@ export class RealtimeClient {
   /** 麦克风管线正在建立：open 与 session.created/updated 可能连续触发，避免重复 getUserMedia */
   private micStarting = false;
   private reconnectAttempt = 0;
+  private transientErrorRetries = 0;
   private connectStartedAt = 0;
   /** 初始建连阶段已用掉的重试次数（收到上游 session.created 后清零） */
   private initialAttempt = 0;
@@ -301,6 +307,7 @@ export class RealtimeClient {
     // 手动 start 视为新连接：不能沿用上一条连接的“已建连”状态，
     // 否则首次握手失败会误走常规退避而不是快速降级。
     this.everOpened = false;
+    this.transientErrorRetries = 0;
     this.reconnectAttempt = 0;
     this.initialAttempt = 0;
     this.connect();
@@ -335,15 +342,19 @@ export class RealtimeClient {
     this._state = 'closed';
     this.playback.dispose();
   }
-  /** 静音：停止上行帧（采集保持，避免重复 getUserMedia 权限弹窗） */
+  /** Mute releases capture. Only unfinished input needs a fresh provider session. */
   setMuted(muted: boolean): void {
+    const discard = muted && !this.muted && this.inputInFlight;
     if (muted && !this.muted) {
-      this.sendJson({type: 'input_audio_buffer.clear'});
       this.inputText.clear();
       this.clearVadConfirm();
       this.stopMic();
     }
     this.muted = muted;
+    if (discard && this.ws?.readyState === 1) {
+      this._state = 'connecting';
+      this.ws.close();
+    }
     if (!muted && this.everOpened) void this.startMic();
   }
 
@@ -425,6 +436,8 @@ export class RealtimeClient {
   // ==================== 内部 ====================
 
   private connect(url: string = this.currentUrl): void {
+    this.upstreamConfigured = false;
+    this.inputInFlight = false;
     this.currentUrl = url;
     this.connectStartedAt = Date.now();
     this._state = 'connecting';
@@ -481,7 +494,7 @@ export class RealtimeClient {
     };
 
     ws.onmessage = (ev) => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this._state !== 'open') return;
       this.handleMessage(ev.data);
     };
 
@@ -568,11 +581,10 @@ export class RealtimeClient {
     switch (msg.type) {
       case 'input_audio_buffer.speech_started':
         // 嘴会话不听麦克风，误触发的 VAD 不能取消正在播的台词
-        if (this.channel !== 'mouth' && !this.muted) this.handleVadStart();
+        if (this.channel !== 'mouth' && !this.muted) {this.inputInFlight = true;this.handleVadStart();}
         break;
       case 'input_audio_buffer.speech_stopped':
-        // 耳会话在说话结束时再取消一次，掐掉 server VAD 在句尾自动拉起的回复
-        if (this.channel === 'ear') this.sendJson({ type: 'response.cancel' });
+        // Input must finish before cancelling the separately created automatic response.
         if (!this.muted) this.handleVadStop();
         break;
       case 'response.created':
@@ -584,6 +596,7 @@ export class RealtimeClient {
         break;
       case 'conversation.item.input_audio_transcription.delta': {
         if (this.muted) break;
+        this.inputInFlight = true;
         const id = String(msg.item_id ?? 'current');
         if (this.completedInputs.has(id)) break;
         const text = typeof msg.transcript === 'string' ? msg.transcript
@@ -593,6 +606,7 @@ export class RealtimeClient {
         break;
       }
       case 'conversation.item.input_audio_transcription.completed': {
+        this.inputInFlight = false;
         if (this.muted) break;
         const id = typeof msg.item_id === 'string' ? msg.item_id : undefined;
         if (id && this.completedInputs.has(id)) break;
@@ -602,6 +616,7 @@ export class RealtimeClient {
         }
         const text = typeof msg.transcript === 'string' ? msg.transcript : '';
         this.inputText.delete(id ?? 'current');
+        if (text.trim()) this.transientErrorRetries = 0;
         this.events.onUserTranscript({ text, isFinal:true, utteranceId:id });
         break;
       }
@@ -642,13 +657,23 @@ export class RealtimeClient {
         }
         this.reconnectAttempt = 0;
         this.initialAttempt = 0;
-        if (this.channel !== 'mouth') void this.startMic();
+        if (msg.type === 'session.updated') this.upstreamConfigured = true;
+        if (this.channel !== 'mouth' && this.upstreamConfigured) void this.startMic();
         break;
       case 'error': {
         const code = msg.error?.type ?? 'REALTIME_ERROR';
         // 空闲时 response.cancel 的真实文案是 "no ongoing response to cancel"，吞掉。
         // 音色被拒是 request_params_invalid / code 400，必须上抛，嘴会话才能降级。
         if (code === 'invalid_request_error' && /cancel/i.test(msg.error?.message ?? '')) return;
+        if (code === 'server_error' && this.transientErrorRetries < 2) {
+          this.transientErrorRetries += 1;
+          console.warn('[voice-metrics] realtime_transient_reconnect', {attempt:this.transientErrorRetries});
+          this._state = 'connecting';
+          this.stopMic();
+          this.clearVadConfirm();
+          this.ws?.close();
+          return;
+        }
         this.events.onError({ code, message: msg.error?.message ?? '上游错误' });
         break;
       }
@@ -712,7 +737,7 @@ export class RealtimeClient {
   }
 
   private async startMic(): Promise<void> {
-    if (this.muted || this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
+    if (!this.upstreamConfigured || this.muted || this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
     this.micStarting = true;
     try {
       const micFactory = this.opts.micFactory ?? defaultMicFactory;
@@ -771,6 +796,20 @@ export class RealtimeClient {
       }
     }
   }
+}
+
+function configuredWsUrl(raw: string | undefined, token: string): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/api/realtime' ||
+      (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.protocol !== 'wss:')) return null;
+    url.hash = '';
+    url.search = '';
+    url.searchParams.set('token', token);
+    return url.href;
+  } catch { return null; }
 }
 
 function defaultWsUrl(token: string, port?: number): string {

@@ -28,7 +28,9 @@ globalThis.fetch=async(url,opts={})=>{
 };
 globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
-let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0;
+const routes=new Set();
+function liveSocket(url){const target=new URL(url,base);const route=target.origin+target.pathname;routes.add(route);console.log("[LIVE-ROUTE]",route);return new WebSocket(target)}
+let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0,reconnectCount=0,audioAttempts=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(check,label,ms=120000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error('Timed out: '+label);await sleep(50)}};
 function decode(bytes){
@@ -77,20 +79,36 @@ async function userClip(text){
  return pcm.length/48000;
 }
 async function say(text){
- const before=finals.length;await wait(()=>frameReceiver,'microphone resumed',15000);
- const seconds=await userClip(text);
- console.log('[human-audio]',JSON.stringify({text,seconds:Number(seconds.toFixed(2))}));
- await wait(()=>finals.length>before,'ASR final: '+text,Math.max(30000,seconds*1000+22000));
- assert.ok(finals.at(-1).length>3,'nonempty recognized speech');await sleep(400);
+ const before=finals.length;
+ for(let attempt=0;attempt<3;attempt++){
+  await wait(()=>frameReceiver,'microphone resumed',25000);
+  const recovery=reconnectCount;
+  const seconds=await userClip(text);audioAttempts++;
+  console.log('[human-audio]',JSON.stringify({text,seconds:Number(seconds.toFixed(2)),attempt:attempt+1}));
+  await wait(()=>finals.length>before||reconnectCount!==recovery,'ASR final: '+text,Math.max(30000,seconds*1000+22000));
+  if(finals.length>before){assert.ok(finals.at(-1).length>3,'nonempty recognized speech');await sleep(400);return}
+  frames=[];console.log('[human-repeat-after-reconnect]',text);
+ }
+ throw new Error('ASR recovery exhausted: '+text);
 }
 if(process.env.LIVE_ASR_ONLY==='1'){
  const client=await RealtimeClient.create({channel:'ear',silenceDurationMs:3000,
-  wsFactory:url=>new WebSocket(new URL(url,base)),
+  wsFactory:liveSocket,
   micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}},
-  events:{onVadStart(){console.log('[vad] start')},onVadStop(){console.log('[vad] stop')},
+  events:{onReconnecting(){reconnectCount++;frames=[];console.log('[asr-reconnecting]')},onVadStart(){console.log('[vad] start')},onVadStop(){console.log('[vad] stop')},
    onUserTranscript:p=>{console.log('[asr]',JSON.stringify(p));if(p.isFinal)finals.push(p.text)},
    onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e))},onClose(){},onReady(){console.log('[asr] ready')}}});
- try{client.start();await wait(()=>frameReceiver,'microphone',20000);await say('我们建议在同一部剧内随机分组，观察净续费率。');assert.equal(realtimeErrors.length,0);console.log('[ASR-PASS]',JSON.stringify(finals))}
+ try{
+  client.start();await wait(()=>frameReceiver,'microphone',20000);
+  const speech=['我们建议在同一部剧内随机分组，观察净续费率。','先控制热门剧的影响，再比较实验组和对照组。','我愿意代表小组汇报，同时关注退款率和投诉率。'];
+  const turns=Number(process.env.LIVE_ASR_TURNS??1);
+  for(let i=0;i<turns;i++){
+   if(i){client.setMuted(true);await sleep(250);client.setMuted(false);await wait(()=>frameReceiver,'resumed microphone')}
+   await say(speech[i%speech.length]);
+  }
+  assert.equal(realtimeErrors.length,0);assert.equal(finals.length,turns);
+  console.log('[ASR-PASS]',JSON.stringify({finals,reconnectCount,audioAttempts}));
+ }
  finally{client.dispose();clearInterval(tick)}
  process.exit(0);
 }
@@ -107,9 +125,9 @@ const controller=new SessionController({
  keyPoints:['目标用户','实验验证'],phaseDurationsMs:{READING:3000,FREE_DISCUSSION:100000,SUMMARY:50000,GROUP_QA:180000},
  generateReply:async p=>{replyCount++;return generateAIReply(p)},
  createRealtimeClient:async opts=>{
-  const events={...opts.events,onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e));opts.events.onError(e)},
+  const events={...opts.events,onReconnecting:()=>{reconnectCount++;frames=[];console.log('[asr-reconnecting]');opts.events.onReconnecting?.()},onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e));opts.events.onError(e)},
    onUserTranscript:p=>{if(p.isFinal){finals.push(p.text);console.log('[asr-final]',p.text)}opts.events.onUserTranscript(p)}};
-  return RealtimeClient.create({...opts,events,wsFactory:url=>new WebSocket(new URL(url,base)),micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}}});
+  return RealtimeClient.create({...opts,events,wsFactory:liveSocket,micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}}});
  },
  onFinish:(messages,events,start)=>{finished={messages,events,start}}
 });
@@ -149,7 +167,7 @@ try{
  const saved=await fetch('/api/sessions/'+session.id+'/report');
  assert.equal(saved.status,200,'persisted report can be reloaded');
 
- const result={backend:base,sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
+ const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
 

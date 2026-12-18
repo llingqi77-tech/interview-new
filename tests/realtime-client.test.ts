@@ -40,7 +40,7 @@ class MockWs implements WsLike {
   open(confirm = true): void {
     this.readyState = 1;
     this.onopen?.();
-    if (confirm) this.emit({ type: 'session.created', session: {} });
+    if (confirm) {this.emit({ type: 'session.created', session: {} });this.emit({type:'session.updated',session:{}})}
   }
   emit(obj: Record<string, unknown>): void {
     this.onmessage?.({ data: JSON.stringify(obj) });
@@ -201,6 +201,8 @@ test('耳会话不在 speech_started 提前 cancel；等 response.created 再取
   // 收不到 speech_stopped/committed/completed；只能在 response.created 取消。
   ear.sockets[0].emit({ type: 'input_audio_buffer.speech_started', item_id: 'm1' });
   assert.equal(ear.sockets[0].sentJson().filter((m) => m.type === 'response.cancel').length, 0);
+  ear.sockets[0].emit({type:'input_audio_buffer.speech_stopped',item_id:'m1'});
+  assert.equal(ear.sockets[0].sentJson().filter(m=>m.type==='response.cancel').length,0);
   const before = ear.sockets[0].sentJson().filter((m) => m.type === 'response.cancel').length;
   ear.sockets[0].emit({ type: 'response.created' });
   assert.equal(ear.sockets[0].sentJson().filter((m) => m.type === 'response.cancel').length, before + 1);
@@ -429,15 +431,15 @@ test('握手超时：代理挂住 upgrade 时主动断开，切备用地址', as
   h.client.dispose();
 });
 
-test('上游 error 事件：response.cancel 噪音吞掉；server_error 上抛 onError', async () => {
+test('上游 error 事件：response.cancel 噪音吞掉；不可恢复错误上抛 onError', async () => {
   const h = await makeClient();
   h.client.start();
   h.sockets[0].open();
   await sleep(5);
   h.sockets[0].emit({ type: 'error', error: { type: 'invalid_request_error', message: 'no ongoing response to cancel' } });
   h.sockets[0].emit({ type: 'error', error: { type: 'request_params_invalid', code: '400', message: 'voice not-a-real-voice-zzz is not valid' } });
-  h.sockets[0].emit({ type: 'error', error: { type: 'server_error', message: 'upstream boom' } });
-  assert.deepEqual(h.events.log, ['error:request_params_invalid', 'error:server_error']);
+  h.sockets[0].emit({ type: 'error', error: { type: 'permission_error', message: 'upstream permission failed' } });
+  assert.deepEqual(h.events.log, ['error:request_params_invalid', 'error:permission_error']);
   h.client.dispose();
 });
 
@@ -461,6 +463,9 @@ test('input readiness is reported after microphone setup, never at websocket upg
  h.client.start();h.sockets[0].open(false);
  assert.equal(ready,0);
  h.sockets[0].emit({type:'session.created'});
+ await new Promise(r=>setTimeout(r,0));
+ assert.equal(ready,0,'session configuration has not been acknowledged');
+ h.sockets[0].emit({type:'session.updated'});
  await new Promise(r=>setTimeout(r,0));
  assert.equal(ready,1);
  h.client.dispose();
@@ -505,3 +510,64 @@ test('unchanged silence settings do not reset an in-flight VAD every room tick',
 });
 
 
+
+test('temporary provider server_error reconnects without failing the ear',async()=>{
+ const h=await makeClient({channel:'ear',reconnectDelaysMs:[1]});
+ try{
+  h.client.start();h.sockets[0].open();
+  h.sockets[0].emit({type:'error',error:{type:'server_error',message:'server error'}});
+  assert.equal(h.sockets[0].closed,true);
+  assert.ok(!h.events.log.includes('error:server_error'));
+  h.sockets[0].drop();await sleep(20);assert.equal(h.sockets.length,2);
+  h.sockets[1].open();h.sockets[1].emit({type:'conversation.item.input_audio_transcription.completed',item_id:'after-recovery',transcript:'恢复后的完整发言'});
+  assert.ok(h.events.log.includes('transcript:恢复后的完整发言:true'));
+ }finally{h.client.dispose()}
+});
+test('repeated provider server errors exhaust a bounded recovery budget',async()=>{
+ const h=await makeClient({channel:'ear',reconnectDelaysMs:[1]});
+ try{
+  h.client.start();
+  for(let i=0;i<3;i++){
+   const ws=h.sockets.at(-1)!;ws.open();ws.emit({type:'error',error:{type:'server_error',message:'server error'}});
+   if(i<2){assert.ok(!h.events.log.includes('error:server_error'));ws.drop();await sleep(20)}
+  }
+  assert.equal(h.sockets.length,3);assert.equal(h.events.log.filter(x=>x==='error:server_error').length,1);
+ }finally{h.client.dispose()}
+});
+
+
+
+test('completed input mute/resume does not clear provider state',async()=>{
+ const h=await makeClient({channel:'ear'});try{
+  h.client.start();h.sockets[0].open();
+  h.sockets[0].emit({type:'input_audio_buffer.speech_started'});
+  h.sockets[0].emit({type:'conversation.item.input_audio_transcription.completed',item_id:'done',transcript:'完整发言'});
+  h.client.setMuted(true);h.client.setMuted(false);
+  assert.equal(h.sockets[0].closed,false);
+  assert.equal(h.sockets[0].sentJson().filter(x=>x.type==='input_audio_buffer.clear').length,0);
+ }finally{h.client.dispose()}
+});
+test('muting unfinished input replaces that session rather than carrying stale audio',async()=>{
+ const h=await makeClient({channel:'ear'});try{
+  h.client.start();h.sockets[0].open();h.sockets[0].emit({type:'input_audio_buffer.speech_started'});
+  h.client.setMuted(true);assert.equal(h.sockets[0].closed,true);
+ }finally{h.client.dispose()}
+});
+
+
+
+test('configured ECS authority is primary; failed direct handshake uses the frontend relay',async()=>{
+ const h=await makeClient({initialRetryDelaysMs:[1],fetchFn:async()=>new Response(JSON.stringify({token:'safe-token',model:'step-audio-2-mini',ws_url:'wss://groupinterview.online:8443/api/realtime'}))});
+ try{
+  h.client.start();
+  assert.equal(h.urls[0],'wss://groupinterview.online:8443/api/realtime?token=safe-token');
+  h.sockets[0].drop();await sleep(15);
+  assert.equal(h.urls[1],'/api/realtime?token=safe-token');
+ }finally{h.client.dispose()}
+});
+test('invalid configured realtime authority keeps the same-origin path',async()=>{
+ for(const ws_url of ['https://bad.example/api/realtime','wss://name:pass@bad.example/api/realtime','wss://bad.example/wrong']){
+  const h=await makeClient({fetchFn:async()=>new Response(JSON.stringify({token:'safe',model:'step-audio-2-mini',ws_url}))});
+  try{h.client.start();assert.equal(h.urls[0],'/api/realtime?token=safe')}finally{h.client.dispose()}
+ }
+});

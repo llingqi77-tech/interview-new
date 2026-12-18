@@ -7,7 +7,7 @@ on:
     branches: [main]
   push:
     branches: [codex/natural-voice]
-    paths: ['.github/workflows/live-voice.yml', 'scripts/live-natural-flow.mjs']
+    paths: ['.github/workflows/live-voice.yml', 'scripts/live-natural-flow.mjs', 'scripts/probe-asr-lifecycle.mjs']
 permissions:
   contents: read
 jobs:
@@ -26,10 +26,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - name: Verify two audio turns through the configured production route
+        run: PROBE_MODE=cancel PROBE_LABEL=configured node scripts/probe-asr-lifecycle.mjs
       - run: node scripts/probe-live-routing.mjs
       - run: node scripts/probe-live-voice.mjs
       - run: node scripts/probe-role-voices.mjs
-      - run: LIVE_ASR_ONLY=1 node scripts/live-natural-flow.mjs
+      - run: LIVE_ASR_ONLY=1 LIVE_ASR_TURNS=3 node scripts/live-natural-flow.mjs
       - run: node scripts/live-natural-flow.mjs
         if: github.event_name != 'push'
       - uses: actions/upload-artifact@v4
