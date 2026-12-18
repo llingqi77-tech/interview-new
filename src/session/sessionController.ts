@@ -1462,8 +1462,8 @@ export class SessionController {
   }
 
   private stopRealtimeSpeech(): void {
-    this.router?.stopAll();
-    this.realtime?.stopAISpeech();
+    if (this.router) this.router.stopAll();
+    else this.realtime?.stopAISpeech();
     this.realtimeSpeakingCharId = null;
   }
 

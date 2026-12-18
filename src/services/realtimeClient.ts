@@ -251,6 +251,7 @@ export class RealtimeClient {
   /** 麦克风管线正在建立：open 与 session.created/updated 可能连续触发，避免重复 getUserMedia */
   private micStarting = false;
   private reconnectAttempt = 0;
+  private transientErrorRetries = 0;
   private connectStartedAt = 0;
   /** 初始建连阶段已用掉的重试次数（收到上游 session.created 后清零） */
   private initialAttempt = 0;
@@ -301,6 +302,7 @@ export class RealtimeClient {
     // 手动 start 视为新连接：不能沿用上一条连接的“已建连”状态，
     // 否则首次握手失败会误走常规退避而不是快速降级。
     this.everOpened = false;
+    this.transientErrorRetries = 0;
     this.reconnectAttempt = 0;
     this.initialAttempt = 0;
     this.connect();
@@ -481,7 +483,7 @@ export class RealtimeClient {
     };
 
     ws.onmessage = (ev) => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this._state !== 'open') return;
       this.handleMessage(ev.data);
     };
 
@@ -571,8 +573,7 @@ export class RealtimeClient {
         if (this.channel !== 'mouth' && !this.muted) this.handleVadStart();
         break;
       case 'input_audio_buffer.speech_stopped':
-        // 耳会话在说话结束时再取消一次，掐掉 server VAD 在句尾自动拉起的回复
-        if (this.channel === 'ear') this.sendJson({ type: 'response.cancel' });
+        // Input must finish before cancelling the separately created automatic response.
         if (!this.muted) this.handleVadStop();
         break;
       case 'response.created':
@@ -602,6 +603,7 @@ export class RealtimeClient {
         }
         const text = typeof msg.transcript === 'string' ? msg.transcript : '';
         this.inputText.delete(id ?? 'current');
+        if (text.trim()) this.transientErrorRetries = 0;
         this.events.onUserTranscript({ text, isFinal:true, utteranceId:id });
         break;
       }
@@ -649,6 +651,15 @@ export class RealtimeClient {
         // 空闲时 response.cancel 的真实文案是 "no ongoing response to cancel"，吞掉。
         // 音色被拒是 request_params_invalid / code 400，必须上抛，嘴会话才能降级。
         if (code === 'invalid_request_error' && /cancel/i.test(msg.error?.message ?? '')) return;
+        if (code === 'server_error' && this.transientErrorRetries < 2) {
+          this.transientErrorRetries += 1;
+          console.warn('[voice-metrics] realtime_transient_reconnect', {attempt:this.transientErrorRetries});
+          this._state = 'connecting';
+          this.stopMic();
+          this.clearVadConfirm();
+          this.ws?.close();
+          return;
+        }
         this.events.onError({ code, message: msg.error?.message ?? '上游错误' });
         break;
       }

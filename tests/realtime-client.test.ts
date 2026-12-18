@@ -201,6 +201,8 @@ test('耳会话不在 speech_started 提前 cancel；等 response.created 再取
   // 收不到 speech_stopped/committed/completed；只能在 response.created 取消。
   ear.sockets[0].emit({ type: 'input_audio_buffer.speech_started', item_id: 'm1' });
   assert.equal(ear.sockets[0].sentJson().filter((m) => m.type === 'response.cancel').length, 0);
+  ear.sockets[0].emit({type:'input_audio_buffer.speech_stopped',item_id:'m1'});
+  assert.equal(ear.sockets[0].sentJson().filter(m=>m.type==='response.cancel').length,0);
   const before = ear.sockets[0].sentJson().filter((m) => m.type === 'response.cancel').length;
   ear.sockets[0].emit({ type: 'response.created' });
   assert.equal(ear.sockets[0].sentJson().filter((m) => m.type === 'response.cancel').length, before + 1);
@@ -429,15 +431,15 @@ test('握手超时：代理挂住 upgrade 时主动断开，切备用地址', as
   h.client.dispose();
 });
 
-test('上游 error 事件：response.cancel 噪音吞掉；server_error 上抛 onError', async () => {
+test('上游 error 事件：response.cancel 噪音吞掉；不可恢复错误上抛 onError', async () => {
   const h = await makeClient();
   h.client.start();
   h.sockets[0].open();
   await sleep(5);
   h.sockets[0].emit({ type: 'error', error: { type: 'invalid_request_error', message: 'no ongoing response to cancel' } });
   h.sockets[0].emit({ type: 'error', error: { type: 'request_params_invalid', code: '400', message: 'voice not-a-real-voice-zzz is not valid' } });
-  h.sockets[0].emit({ type: 'error', error: { type: 'server_error', message: 'upstream boom' } });
-  assert.deepEqual(h.events.log, ['error:request_params_invalid', 'error:server_error']);
+  h.sockets[0].emit({ type: 'error', error: { type: 'permission_error', message: 'upstream permission failed' } });
+  assert.deepEqual(h.events.log, ['error:request_params_invalid', 'error:permission_error']);
   h.client.dispose();
 });
 
@@ -501,6 +503,32 @@ test('unchanged silence settings do not reset an in-flight VAD every room tick',
   assert.equal(h.sockets[0].sentJson().filter(m=>m.type==='session.update').length,before);
   h.client.setSilenceDuration(8000);h.client.setSilenceDuration(8000);
   assert.equal(h.sockets[0].sentJson().filter(m=>m.type==='session.update').length,before+1);
+ }finally{h.client.dispose()}
+});
+
+
+
+test('temporary provider server_error reconnects without failing the ear',async()=>{
+ const h=await makeClient({channel:'ear',reconnectDelaysMs:[1]});
+ try{
+  h.client.start();h.sockets[0].open();
+  h.sockets[0].emit({type:'error',error:{type:'server_error',message:'server error'}});
+  assert.equal(h.sockets[0].closed,true);
+  assert.ok(!h.events.log.includes('error:server_error'));
+  h.sockets[0].drop();await sleep(20);assert.equal(h.sockets.length,2);
+  h.sockets[1].open();h.sockets[1].emit({type:'conversation.item.input_audio_transcription.completed',item_id:'after-recovery',transcript:'恢复后的完整发言'});
+  assert.ok(h.events.log.includes('transcript:恢复后的完整发言:true'));
+ }finally{h.client.dispose()}
+});
+test('repeated provider server errors exhaust a bounded recovery budget',async()=>{
+ const h=await makeClient({channel:'ear',reconnectDelaysMs:[1]});
+ try{
+  h.client.start();
+  for(let i=0;i<3;i++){
+   const ws=h.sockets.at(-1)!;ws.open();ws.emit({type:'error',error:{type:'server_error',message:'server error'}});
+   if(i<2){assert.ok(!h.events.log.includes('error:server_error'));ws.drop();await sleep(20)}
+  }
+  assert.equal(h.sockets.length,3);assert.equal(h.events.log.filter(x=>x==='error:server_error').length,1);
  }finally{h.client.dispose()}
 });
 
