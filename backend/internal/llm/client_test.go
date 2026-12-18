@@ -384,3 +384,24 @@ func TestReasoningWhitelist(t *testing.T) {
 		}
 	}
 }
+
+func TestInteractiveReasoningPolicy(t *testing.T) {
+ cases := []struct{name,base,model,global,reply,action,want string}{
+  {"step5 reply","https://api.stepfun.com/v1","step-5","","","reply","low"},
+  {"step5 preview reply","https://api.stepfun.com/step_plan/v1","step-5-preview","","","reply","low"},
+  {"overseas reply","https://api.stepfun.ai/v1","step-5","","","reply","low"},
+  {"analysis unchanged","https://api.stepfun.com/v1","step-5","","","analyze",""},
+  {"other model unchanged","https://api.deepseek.com/v1","deepseek-chat","","","reply",""},
+  {"other provider unchanged","https://proxy.example/v1","step-5","","","reply",""},
+  {"explicit global wins","https://api.stepfun.com/v1","step-5","high","","reply","high"},
+  {"action override wins","https://api.stepfun.com/v1","step-5","high","low","reply","low"},
+  {"action does not leak to report","https://api.stepfun.com/v1","step-5","high","low","analyze","high"},
+ }
+ for _,tc:=range cases {t.Run(tc.name,func(t *testing.T){
+  values:=map[string]string{"DEEPSEEK_BASE_URL":tc.base,"DEEPSEEK_MODEL":tc.model,"DEEPSEEK_REASONING":tc.global,"DEEPSEEK_REASONING_REPLY":tc.reply}
+  client:=NewClient(func(k string)string{return values[k]})
+  body:=client.requestBody("short reply",0.8,tc.action,true)
+  value,_:=body["reasoning_effort"].(string)
+  if value!=tc.want {t.Fatalf("reasoning_effort = %q; want %q",value,tc.want)}
+ })}
+}
