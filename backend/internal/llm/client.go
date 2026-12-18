@@ -117,18 +117,25 @@ func (c *Client) TimeoutFor(action string) time.Duration {
 	return defaultCallTimeout
 }
 
+func (c *Client) reasoning() string {
+	v := c.env("DEEPSEEK_REASONING")
+	if v == "low" || v == "medium" || v == "high" {
+		return v
+	}
+	return ""
+}
+
 // reasoningFor keeps interactive Step 5 replies within a lower reasoning budget.
 // Explicit action and global settings take priority; reports retain their current policy.
 func (c *Client) reasoningFor(action string) string {
-	keys := []string{"DEEPSEEK_REASONING"}
 	if action != "" {
-		keys = append([]string{"DEEPSEEK_REASONING_" + strings.ToUpper(action)}, keys...)
-	}
-	for _, key := range keys {
-		switch value := c.env(key); value {
+		switch value := c.env("DEEPSEEK_REASONING_" + strings.ToUpper(action)); value {
 		case "low", "medium", "high":
 			return value
 		}
+	}
+	if value := c.reasoning(); value != "" {
+		return value
 	}
 	if action != "reply" {
 		return ""
