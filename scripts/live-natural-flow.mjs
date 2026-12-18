@@ -7,7 +7,7 @@ import {wav,sseAudio} from './live-audio.mjs';
 import {SessionController} from '../src/session/sessionController.ts';
 import {RealtimeClient} from '../src/services/realtimeClient.ts';
 import {VoiceService} from '../src/services/voiceService.ts';
-import {ROLE_CARDS} from '../src/data/roleCards.ts';
+import {generateCandidates} from '../src/data/roleCards.ts';
 import {createSession,saveReport,updateSessionStatus} from '../src/api.ts';
 import {generateAIReply,generateInterviewReport} from '../src/services/geminiService.ts';
 setDefaultResultOrder('ipv4first');
@@ -31,7 +31,7 @@ const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
 const routes=new Set();
 function liveSocket(url){const target=new URL(url,base);const route=target.origin+target.pathname;routes.add(route);console.log("[LIVE-ROUTE]",route);return new WebSocket(target)}
 let activeSpeech=0;
-let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0,reconnectCount=0,audioAttempts=0;
+let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0,reconnectCount=0,audioAttempts=0,replyStreamChunks=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(check,label,ms=120000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error('Timed out: '+label);await sleep(50)}};
 function decode(bytes){
@@ -121,7 +121,7 @@ if(process.env.LIVE_ASR_ONLY==='1'){
 }
 const userTexts=["大家好，我叫张三，主要负责用户研究和实验设计。", "建议先对齐续费目标，聚焦经常追剧的会员用户，选择剧集更新预约提醒。", "我补充一下，我们应该在同一部剧内随机分组，避免热门剧影响结果。", "我愿意代表小组汇报，关注净续费率，同时观察退款和投诉。", "我们选择剧集更新预约提醒，面向经常追剧的会员，在同一部剧内随机分组，对比净续费率，退款率和投诉率作为护栏。谢谢。", "为了控制热门剧的偏差，我们会按同一部剧分层随机，观察四周，预先约定最小样本量。", "如果置信区间包含零，我们就继续收集样本，不宣布功能有效，也不立即全量发布。"];
 for(const text of userTexts){clipCache.set(text,await synthesize(text));console.log('[prepared-human-audio]',clipCache.size)}
-const roles=ROLE_CARDS.slice(0,3);
+const roles=generateCandidates({company:'真实语音自动验收',jobTitle:'产品经理',seed:20261105});
 const topic='某视频平台希望提高会员续费率。请设计一个会员功能和验证方案，并明确目标用户、核心指标和风险护栏。';
 const session=await createSession({company:'真实语音自动验收',jobTitle:'产品经理',topic,roles:roles.map(r=>r.id),format:'lgd',voiceEnabled:true,cameraEnabled:false});
 assert.ok(session?.id,'persistent backend session');
@@ -131,7 +131,7 @@ const controller=new SessionController({
  state:{topic,company:'真实语音自动验收',jobTitle:'产品经理',status:'DISCUSSING',format:'lgd'},
  roles,sessionId:session.id,consentSaveTranscript:true,cameraEnabled:false,facingMode:'user',format:'lgd',
  keyPoints:['目标用户','实验验证'],phaseDurationsMs:{READING:3000,FREE_DISCUSSION:100000,SUMMARY:50000,GROUP_QA:180000},
- generateReply:async p=>{replyCount++;return generateAIReply(p)},
+ generateReply:async(p,onChunk)=>{replyCount++;return generateAIReply(p,chunk=>{replyStreamChunks++;onChunk(chunk)})},
  createRealtimeClient:async opts=>{
   const events={...opts.events,onReconnecting:()=>{reconnectCount++;frames=[];console.log('[asr-reconnecting]');opts.events.onReconnecting?.()},onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e));opts.events.onError(e)},
    onUserTranscript:p=>{if(p.isFinal){finals.push(p.text);console.log('[asr-final]',p.text)}opts.events.onUserTranscript(p)}};
@@ -167,6 +167,7 @@ try{
  assert.equal(realtimeErrors.length,0,'no provider/session errors');
  assert.equal(controller.store.getSnapshot().degraded,false,'no scripted LLM fallback');
  assert.ok(replyCount>=5,'real LLM dialogue');
+ assert.ok(replyStreamChunks>0,'production streaming LLM callback must receive chunks');
  assert.equal(finals.length,7,'all seven real audio turns transcribed');
  assert.equal(finished.messages.filter(m=>m.senderId==='user').length,7);
  const thirdUser=finished.messages.filter(m=>m.senderId==='user')[2];
@@ -189,7 +190,7 @@ try{
  assert.equal(savedMessages.filter(m=>m.speaker_type==='user').length,7,'seven user turns persisted');
  assert.ok(savedMessages.some(m=>m.message===prefix.content),'spoken prefix persisted');
 
- const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,reportReloaded:true,transcriptReloaded:true,spokenPrefix:prefix.content,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
+ const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,replyStreamChunks,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,reportReloaded:true,transcriptReloaded:true,spokenPrefix:prefix.content,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
 
