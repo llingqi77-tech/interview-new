@@ -1,14 +1,17 @@
-import {readFileSync,writeFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs';
 import {setDefaultResultOrder} from 'node:dns';setDefaultResultOrder('ipv4first');
 import WebSocket from 'ws';
 const base='https://www.groupinterview.online';
-const clip=readFileSync('artifacts/live-natural-voice/input-1.wav').subarray(44);
+import {sseAudio} from './live-audio.mjs';
+mkdirSync('artifacts/live-natural-voice',{recursive:true});
+const clipPath='artifacts/live-natural-voice/input-1.wav';
+const clip=existsSync(clipPath)?readFileSync(clipPath).subarray(44):sseAudio(await fetch(base+'/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'我建议先确定评估标准，再讨论具体方案。',voice_id:'wenrounansheng'})}).then(r=>r.text())).pcm;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function run(cancel){
  const mode=cancel?'cancel-reply':'ignore-reply';const events=[],transcripts=[];
  const credential=await fetch(base+'/api/realtime-token',{method:'POST'}).then(r=>r.json());
- const url=new URL('/api/realtime',base);url.protocol='wss:';url.searchParams.set('token',credential.token);
- const socket=new WebSocket(url);let ready=false,frames=[],closed=false,lastFinal=0;
+ const url=new URL('/api/realtime',process.env.PROBE_WS_BASE||base);url.protocol='wss:';url.searchParams.set('token',credential.token);
+ const socket=new WebSocket(url,{handshakeTimeout:15000});let ready=false,frames=[],closed=false,lastFinal=0;
  const log=(type,data={})=>{events.push({at:Date.now(),type,...data});console.log(mode,type,JSON.stringify(data))};
  socket.on('open',()=>socket.send(JSON.stringify({type:'session.update',session:{modalities:['text','audio'],instructions:'你只负责识别用户语音，不要回答，不要生成语音。',input_audio_format:'pcm16',output_audio_format:'pcm16',turn_detection:{type:'server_vad',prefix_padding_ms:500,silence_duration_ms:1500,energy_awakeness_threshold:1200}}})));
  socket.on('message',raw=>{const m=JSON.parse(raw);
@@ -36,7 +39,7 @@ async function run(cancel){
  return{mode,transcripts,events};
 }
 const results=await Promise.all((process.env.PROBE_MODE==='cancel'?[run(true)]:process.env.PROBE_MODE==='ignore'?[run(false)]:[run(true),run(false)]));
-writeFileSync('artifacts/live-natural-voice/asr-lifecycle.json',JSON.stringify(results,null,2));
+writeFileSync('artifacts/live-natural-voice/asr-lifecycle-'+(process.env.PROBE_LABEL||'local')+'.json',JSON.stringify(results,null,2));
 console.log('[LIFECYCLE]',JSON.stringify(results.map(r=>({mode:r.mode,transcripts:r.transcripts,close:r.events.find(e=>e.type==='close')}))));
 
 
