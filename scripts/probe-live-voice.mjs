@@ -7,14 +7,14 @@ if(!health.ok) throw new Error('backend is unhealthy');
 const tokenResponse=await fetch(base+'/api/realtime-token',{method:'POST',signal:AbortSignal.timeout(20000)});
 if(!tokenResponse.ok) throw new Error('realtime credential status '+tokenResponse.status);
 const credential=await tokenResponse.json();
-const url=new URL('/api/realtime',base);url.protocol='wss:';url.searchParams.set('token',credential.token);
+const url=new URL(credential.ws_url||'/api/realtime',base);url.protocol='wss:';url.searchParams.set('token',credential.token);
 await new Promise((resolve,reject)=>{
  const socket=new WebSocket(url);
  const timeout=setTimeout(()=>{socket.terminate();reject(new Error('WebSocket session timeout'))},16000);
  socket.on('message',raw=>{
   const message=JSON.parse(raw);
   if(message.type==='session.created'){
-   clearTimeout(timeout);socket.close();console.log(JSON.stringify({backend:true,websocket:true,model:credential.model,origin:base}));resolve();
+   clearTimeout(timeout);socket.close();console.log(JSON.stringify({backend:true,websocket:true,model:credential.model,origin:url.origin+url.pathname}));resolve();
   }
   if(message.type==='error'){clearTimeout(timeout);socket.close();reject(new Error('upstream '+message.error?.type))}
  });
