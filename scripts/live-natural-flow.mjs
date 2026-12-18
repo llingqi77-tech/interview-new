@@ -30,6 +30,7 @@ globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
 const routes=new Set();
 function liveSocket(url){const target=new URL(url,base);const route=target.origin+target.pathname;routes.add(route);console.log("[LIVE-ROUTE]",route);return new WebSocket(target)}
+let activeSpeech=0;
 let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0,reconnectCount=0,audioAttempts=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(check,label,ms=120000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error('Timed out: '+label);await sleep(50)}};
@@ -53,7 +54,7 @@ globalThis.AudioContext=ClockAudioContext;
 // Hardware boundary only: production VoiceService still fetches, decodes, queues and interrupts real provider audio.
 VoiceService.prototype.init=async function(){this.inputMode='stepfun-asr';this.outputMode='qwen-tts';this.caps={inputMode:'stepfun-asr',outputMode:'qwen-tts',hasMediaDevices:true,hasWebSpeech:false,hasSpeechSynthesis:false,isIOS:false};return this.caps};
 const originalSpeak=VoiceService.prototype.speak;
-VoiceService.prototype.speak=async function(text,opts){ttsVoices.add(opts.voiceId);await originalSpeak.call(this,text,opts);assert.equal(this.outputMode,'qwen-tts','real provider audio must not silently fall back')};
+VoiceService.prototype.speak=async function(text,opts){activeSpeech++;ttsVoices.add(opts.voiceId);try{await originalSpeak.call(this,text,opts);assert.equal(this.outputMode,'qwen-tts','real provider audio must not silently fall back')}finally{activeSpeech--}};
 const tick=setInterval(()=>{frameReceiver?.((frames.shift()??Buffer.alloc(4800)).toString('base64'))},100);
 async function synthesize(text){
  const res=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,voice_id:'wenrounansheng',rate:1})});
@@ -136,9 +137,11 @@ const unsub=controller.store.subscribe(()=>{const s=controller.store.getSnapshot
 try{
  controller.init();controller.announceOpening();
  await wait(()=>controller.store.getSnapshot().phase.phaseIndex===1,'self introduction');
+ await wait(()=>activeSpeech===0&&playing===0,'host invitation finished',45000);await sleep(350);
  await controller.toggleRecording();await wait(()=>controller.store.getSnapshot().realtimeStatus==='active','realtime ready',40000);
  await say('大家好，我叫张三，主要负责用户研究和实验设计。');
  await wait(()=>controller.store.getSnapshot().phase.phaseIndex===3,'free discussion',180000);
+ await wait(()=>activeSpeech===0&&playing===0,'discussion announcement finished',45000);await sleep(350);
  await say('建议先对齐续费目标，聚焦经常追剧的会员用户，选择剧集更新预约提醒。');
  const candidate=controller.triggerAITurn(roles[0],{speakerKind:'candidate',force:true});
  await wait(()=>playing>0,'candidate audio started',50000);await sleep(1600);
@@ -146,6 +149,7 @@ try{
  await candidate;
  await say('我愿意代表小组汇报，关注净续费率，同时观察退款和投诉。');
  await wait(()=>controller.store.getSnapshot().phase.phaseIndex===4,'group summary',150000);
+ await wait(()=>activeSpeech===0&&playing===0,'summary announcement finished',45000);await sleep(350);
  await wait(()=>frameReceiver,'summary microphone',20000);
  await say('我们选择剧集更新预约提醒，面向经常追剧的会员，在同一部剧内随机分组，对比净续费率，退款率和投诉率作为护栏。谢谢。');
  await wait(()=>controller.store.getSnapshot().phase.phaseIndex===5&&controller.store.getSnapshot().awaitingUser,'first group followup',100000);
