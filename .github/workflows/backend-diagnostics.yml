@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
       - name: Inspect backend and TLS
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -24,6 +25,7 @@ jobs:
           chmod 600 ~/.ssh/id_deploy
           port="${SSH_PORT:-22}"
           ssh-keyscan -p "$port" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          scp -P "$port" -i ~/.ssh/id_deploy scripts/diagnostics/llm-latency.py scripts/diagnostics/llm-latency-prompt.txt "$SSH_USER@$SSH_HOST:/tmp/"
           ssh -p "$port" -i ~/.ssh/id_deploy "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
           set -eu
           cd /opt/interview
@@ -45,6 +47,8 @@ jobs:
               result[key]=value
           print(json.dumps(result))
           PY
+          echo REASONING_LATENCY_COMPARISON
+          python3 /tmp/llm-latency.py /tmp/llm-latency-prompt.txt
           echo SYSTEM_STATE
           df -h / /var/lib/docker
           docker system df
