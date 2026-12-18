@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
       - name: Inspect backend and TLS
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -24,12 +25,30 @@ jobs:
           chmod 600 ~/.ssh/id_deploy
           port="${SSH_PORT:-22}"
           ssh-keyscan -p "$port" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          scp -P "$port" -i ~/.ssh/id_deploy scripts/diagnostics/llm-latency.py scripts/diagnostics/llm-latency-prompt.txt "$SSH_USER@$SSH_HOST:/tmp/"
           ssh -p "$port" -i ~/.ssh/id_deploy "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
           set -eu
           cd /opt/interview
           docker compose --env-file deploy.env ps
-          echo VOICE_MODEL
-          docker compose --env-file deploy.env exec -T app sh -c 'printenv QWEN_TTS_MODEL QWEN_TTS_VOICE' < /dev/null || true
+          echo EFFECTIVE_TEXT_MODEL
+          python3 - <<'PY'
+          import json,subprocess,urllib.parse
+          keys=['DEEPSEEK_BASE_URL','DEEPSEEK_MODEL','DEEPSEEK_MODEL_REPLY','DEEPSEEK_MODEL_ANALYZE','DEEPSEEK_REASONING','DEEPSEEK_MAX_TOKENS','DEEPSEEK_MAX_TOKENS_REPLY','DEEPSEEK_TIMEOUT_MS','DEEPSEEK_TIMEOUT_MS_REPLY']
+          cmd=['docker','compose','--env-file','deploy.env','exec','-T','app']
+          raw=subprocess.run(cmd+['cat','/data/.runtime-config.json'],capture_output=True,text=True)
+          try: runtime=json.loads(raw.stdout)
+          except Exception: runtime={}
+          result={}
+          for key in keys:
+              env=subprocess.run(cmd+['printenv',key],capture_output=True,text=True).stdout.strip()
+              value=runtime.get(key,env)
+              if key=='DEEPSEEK_BASE_URL' and value:
+                  u=urllib.parse.urlsplit(value);value=u.scheme+'://'+str(u.hostname)
+              result[key]=value
+          print(json.dumps(result))
+          PY
+          echo REASONING_LATENCY_COMPARISON
+          python3 /tmp/llm-latency.py /tmp/llm-latency-prompt.txt
           echo SYSTEM_STATE
           df -h / /var/lib/docker
           docker system df
@@ -42,8 +61,6 @@ jobs:
           openssl x509 -in certs/fullchain.pem -noout -dates -ext subjectAltName || true
           echo LISTENERS
           ss -ltn | grep -E ':443|:8443|:3000' || true
-          echo CADDY_LOGS
-          docker compose --env-file deploy.env logs --tail 35 caddy
           REMOTE
       - name: Public connectivity
         run: |

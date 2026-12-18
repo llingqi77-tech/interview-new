@@ -5,9 +5,10 @@ on:
     workflows: [Deploy to ECS]
     types: [completed]
     branches: [main]
-  push:
-    branches: [codex/natural-voice]
-    paths: ['.github/workflows/live-voice.yml', 'scripts/live-natural-flow.mjs', 'scripts/probe-asr-lifecycle.mjs']
+# All real-model runs share the production provider quota.
+concurrency:
+  group: production-real-voice
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -33,7 +34,6 @@ jobs:
       - run: node scripts/probe-role-voices.mjs
       - run: LIVE_ASR_ONLY=1 LIVE_ASR_TURNS=3 node scripts/live-natural-flow.mjs
       - run: node scripts/live-natural-flow.mjs
-        if: github.event_name != 'push'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

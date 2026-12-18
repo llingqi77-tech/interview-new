@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -124,6 +125,36 @@ func (c *Client) reasoning() string {
 	return ""
 }
 
+// reasoningFor keeps interactive Step 5 replies within a lower reasoning budget.
+// Explicit action and global settings take priority; reports retain their current policy.
+func (c *Client) reasoningFor(action string) string {
+	if action != "" {
+		switch value := c.env("DEEPSEEK_REASONING_" + strings.ToUpper(action)); value {
+		case "low", "medium", "high":
+			return value
+		}
+	}
+	if value := c.reasoning(); value != "" {
+		return value
+	}
+	if action != "reply" {
+		return ""
+	}
+	model := c.ModelFor(action)
+	if model != "step-5" && model != "step-5-preview" {
+		return ""
+	}
+	endpoint, err := url.Parse(c.BaseURL())
+	if err != nil || endpoint.Scheme != "https" {
+		return ""
+	}
+	switch strings.ToLower(endpoint.Hostname()) {
+	case "api.stepfun.com", "api.stepfun.ai":
+		return "low"
+	}
+	return ""
+}
+
 func (c *Client) requestBody(prompt string, temperature float64, action string, stream bool) map[string]any {
 	body := map[string]any{
 		"model":       c.ModelFor(action),
@@ -134,7 +165,7 @@ func (c *Client) requestBody(prompt string, temperature float64, action string, 
 	if stream {
 		body["stream"] = true
 	}
-	if r := c.reasoning(); r != "" {
+	if r := c.reasoningFor(action); r != "" {
 		body["reasoning_effort"] = r
 	}
 	return body

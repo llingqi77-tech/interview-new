@@ -6,7 +6,16 @@ const agent=new https.Agent({keepAlive:true,maxSockets:64,family:4,lookup:backen
 export function createHttpProxy({upstreamBase='https://groupinterview.online:8443'}={}){
  return function proxy(req,res){
   const incoming=new URL(req.url,'https://www.groupinterview.online');
-  const target=new URL(incoming.pathname==='/api/healthz'?'/healthz':incoming.pathname,upstreamBase);
+  let path=incoming.pathname;
+  if(path==='/api/http-proxy'){
+   const routed=incoming.searchParams.get('__route')??req.query?.__route;
+   if(typeof routed!=='string'||! /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/?$/.test(routed)){
+    res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'INVALID_API_ROUTE'}));return;
+   }
+   path='/api/'+routed;
+  }
+  incoming.searchParams.delete('__route');
+  const target=new URL(path==='/api/healthz'?'/healthz':path,upstreamBase);
   target.search=incoming.search;
   const headers=Object.fromEntries(Object.entries(req.headers).filter(([key])=>!skip.has(key.toLowerCase())));
   headers.host=target.host;
