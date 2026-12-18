@@ -4,19 +4,19 @@
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
   "regions": [
-    "sin1"
+    "iad1"
   ],
   "functions": {
     "api/realtime.js": {
       "maxDuration": 300,
       "regions": [
-        "sin1"
+        "iad1"
       ]
     },
     "api/[...path].js": {
       "maxDuration": 300,
       "regions": [
-        "sin1"
+        "iad1"
       ]
     }
   },
