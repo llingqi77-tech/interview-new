@@ -35,7 +35,8 @@ async function run(cancel){
  }finally{clearInterval(timer);socket.close()}
  return{mode,transcripts,events};
 }
-const results=await Promise.all([run(true),run(false)]);
+const results=await Promise.all((process.env.PROBE_MODE==='cancel'?[run(true)]:process.env.PROBE_MODE==='ignore'?[run(false)]:[run(true),run(false)]));
 writeFileSync('artifacts/live-natural-voice/asr-lifecycle.json',JSON.stringify(results,null,2));
 console.log('[LIFECYCLE]',JSON.stringify(results.map(r=>({mode:r.mode,transcripts:r.transcripts,close:r.events.find(e=>e.type==='close')}))));
+
 
