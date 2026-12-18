@@ -79,6 +79,12 @@ async function userClip(text){
  for(let i=0;i<pcm.length;i+=4800){const frame=Buffer.alloc(4800);pcm.copy(frame,0,i,i+4800);frames.push(frame)}
  return pcm.length/48000;
 }
+function transcriptCoverage(expected,actual){
+ const clean=s=>[...s.replace(/[^\p{L}\p{N}]/gu,'').toLowerCase()];
+ const a=clean(expected),b=clean(actual),row=Array(b.length+1).fill(0);
+ for(const x of a){let prev=0;for(let j=1;j<=b.length;j++){const old=row[j];row[j]=x===b[j-1]?prev+1:Math.max(row[j],row[j-1]);prev=old}}
+ return row[b.length]/Math.max(1,a.length);
+}
 async function say(text){
  const before=finals.length;
  for(let attempt=0;attempt<3;attempt++){
@@ -87,7 +93,7 @@ async function say(text){
   const seconds=await userClip(text);audioAttempts++;
   console.log('[human-audio]',JSON.stringify({text,seconds:Number(seconds.toFixed(2)),attempt:attempt+1}));
   await wait(()=>finals.length>before||reconnectCount!==recovery,'ASR final: '+text,Math.max(30000,seconds*1000+22000));
-  if(finals.length>before){assert.ok(finals.at(-1).length>3,'nonempty recognized speech');await sleep(400);return}
+  if(finals.length>before){assert.ok(finals.at(-1).length>3,'nonempty recognized speech');const coverage=transcriptCoverage(text,finals.at(-1));console.log('[ASR-COVERAGE]',coverage.toFixed(3));assert.ok(coverage>=0.65,'recognized speech must cover the supplied utterance');await sleep(400);return}
   frames=[];console.log('[human-repeat-after-reconnect]',text);
  }
  throw new Error('ASR recovery exhausted: '+text);
@@ -119,6 +125,7 @@ const roles=ROLE_CARDS.slice(0,3);
 const topic='某视频平台希望提高会员续费率。请设计一个会员功能和验证方案，并明确目标用户、核心指标和风险护栏。';
 const session=await createSession({company:'真实语音自动验收',jobTitle:'产品经理',topic,roles:roles.map(r=>r.id),format:'lgd',voiceEnabled:true,cameraEnabled:false});
 assert.ok(session?.id,'persistent backend session');
+console.log('[LIVE-SESSION]',session.id);writeFileSync(out+'/session.json',JSON.stringify({sessionId:session.id,backend:base}));
 let finished=null;
 const controller=new SessionController({
  state:{topic,company:'真实语音自动验收',jobTitle:'产品经理',status:'DISCUSSING',format:'lgd'},
@@ -162,16 +169,27 @@ try{
  assert.ok(replyCount>=5,'real LLM dialogue');
  assert.equal(finals.length,7,'all seven real audio turns transcribed');
  assert.equal(finished.messages.filter(m=>m.senderId==='user').length,7);
- assert.ok(finished.messages.some(m=>m.content.endsWith('…')),'interruption retains a spoken prefix');
+ const thirdUser=finished.messages.filter(m=>m.senderId==='user')[2];
+ const prefix=finished.messages[finished.messages.indexOf(thirdUser)-1];
+ assert.ok(prefix&&prefix.senderId!=='user'&&prefix.content.length>1&&prefix.content.endsWith('…'),'interrupted candidate prefix must precede the user');
  assert.equal(ttsVoices.size,4,'four role voices requested');
  const report=await generateInterviewReport({format:'lgd',topic,jobTitle:'产品经理',company:'真实语音自动验收',messages:finished.messages,events:finished.events,sessionStartAt:finished.start,durationMs:Date.now()-finished.start,sessionId:session.id});
  assert.ok(Number.isFinite(report.overall_score),'real backend report');
  assert.equal(await saveReport({sessionId:session.id,report}),true,'report persisted');
  assert.ok(await updateSessionStatus(session.id,'FINISHED'),'session marked finished');
  const saved=await fetch('/api/sessions/'+session.id+'/report');
- assert.equal(saved.status,200,'persisted report can be reloaded');
+ assert.equal(saved.status,200,'persisted report can be reloaded: '+(saved.status===200?'':await saved.text()));
+ const savedReport=await saved.json();
+ assert.equal(Number(savedReport.session_id),Number(session.id),'reloaded report belongs to this interview');
+ assert.equal(Number(savedReport.overall_score),report.overall_score,'saved report score matches');
+ assert.ok(Object.keys(savedReport.dimension_scores??{}).length>=4,'persisted dimensions');
+ const persisted=await fetch('/api/message?session_id='+session.id);
+ assert.equal(persisted.status,200,'transcript reload');
+ const savedMessages=await persisted.json();
+ assert.equal(savedMessages.filter(m=>m.speaker_type==='user').length,7,'seven user turns persisted');
+ assert.ok(savedMessages.some(m=>m.message===prefix.content),'spoken prefix persisted');
 
- const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
+ const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,reportReloaded:true,transcriptReloaded:true,spokenPrefix:prefix.content,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
 
