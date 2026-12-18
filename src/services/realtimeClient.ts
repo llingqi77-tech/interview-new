@@ -348,6 +348,7 @@ export class RealtimeClient {
   }
 
   setSilenceDuration(ms: number): void {
+    if (this.opts.silenceDurationMs === ms) return;
     this.opts.silenceDurationMs = ms;
     if (this._state === 'open') this.sendJson({type:'session.update', session:{turn_detection:{
       type:'server_vad', prefix_padding_ms:500, silence_duration_ms:ms,
@@ -881,4 +882,5 @@ class MicTapProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('mic-tap', MicTapProcessor);
 `;
+
 

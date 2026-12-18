@@ -491,3 +491,17 @@ test('dispose while refreshing a credential cannot resurrect the microphone',asy
 });
 
 
+
+test('unchanged silence settings do not reset an in-flight VAD every room tick',async()=>{
+ const h=await makeClient({channel:'ear',silenceDurationMs:3000});
+ try{
+  h.client.start();h.sockets[0].open();
+  const before=h.sockets[0].sentJson().filter(m=>m.type==='session.update').length;
+  h.client.setSilenceDuration(3000);h.client.setSilenceDuration(3000);
+  assert.equal(h.sockets[0].sentJson().filter(m=>m.type==='session.update').length,before);
+  h.client.setSilenceDuration(8000);h.client.setSilenceDuration(8000);
+  assert.equal(h.sockets[0].sentJson().filter(m=>m.type==='session.update').length,before+1);
+ }finally{h.client.dispose()}
+});
+
+
