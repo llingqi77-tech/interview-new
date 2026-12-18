@@ -1,4 +1,4 @@
-/** Monotonic audio-clock estimate. No text is confirmed before duration is known. */
+/** Monotonic audio-clock estimate using an actual or conservative stream duration. */
 export class SpokenPrefix {
   private readonly characters: string[];
   private count = 0;

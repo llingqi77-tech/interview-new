@@ -28,6 +28,12 @@ jobs:
           set -eu
           cd /opt/interview
           docker compose --env-file deploy.env ps
+          echo VOICE_MODEL
+          docker compose --env-file deploy.env exec -T app sh -c 'printenv QWEN_TTS_MODEL QWEN_TTS_VOICE' < /dev/null || true
+          echo SYSTEM_STATE
+          df -h / /var/lib/docker
+          docker system df
+          ps -eo pid,ppid,etime,pcpu,pmem,args | grep -E 'docker load|gunzip|containerd|dockerd' || true
           echo LOCAL_APP
           curl -fsS --max-time 10 http://127.0.0.1:3000/healthz || true
           echo LOCAL_TLS
@@ -45,4 +51,9 @@ jobs:
             echo "$url"
             curl -sS --max-time 15 -w '\nHTTP %{http_code}\n' "$url" || true
           done
+
+
+
+
+
 

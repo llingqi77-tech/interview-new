@@ -531,3 +531,23 @@ test('interrupt preserves only the prefix covered by the decoded audio clock',as
  voice.dispose();
 });
 
+
+test('streaming PCM interruption snapshots the prefix without completing unreceived text',async()=>{
+ let clock!:MockAudioContext;
+ class StreamingContext extends MockAudioContext {
+  constructor(){super();clock=this}
+  createBufferSource(){const source=new MockAudioSource();source.start=()=>{};source.stop=()=>{source.onended?.()};MockAudioContext.sources.push(source);return source}
+ }
+ (globalThis as any).AudioContext=StreamingContext;
+ const pcm=Buffer.alloc(48000).toString('base64');
+ globalThis.fetch=(async()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('event: delta\ndata: '+JSON.stringify({audio:pcm})+'\n\n'))}}))) as typeof fetch;
+ const voice=new VoiceService({outputMode:'qwen-tts'});const heard:string[]=[];
+ const speaking=voice.speak('甲乙丙丁戊己庚辛壬癸',{voiceId:'wenrounansheng',onProgress:p=>heard.push(p)});
+ while(MockAudioContext.sources.length===0)await new Promise(r=>setTimeout(r,0));
+ clock.currentTime=.7;voice.bargeIn();const atStop=heard.at(-1);await speaking;
+ assert.ok(atStop&&atStop.length>0&&atStop.length<10);
+ assert.equal(heard.at(-1),atStop,'a cancelled stream must not certify the full draft');
+ voice.dispose();
+});
+
+

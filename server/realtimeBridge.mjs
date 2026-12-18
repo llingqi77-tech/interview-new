@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {backendLookup} from './backendLookup.mjs';
 import WebSocket,{WebSocketServer} from 'ws';
 export function createRealtimeBridge({upstreamBase='wss://groupinterview.online:8443'}={}) {
  const server=http.createServer((req,res)=>{res.writeHead(401);res.end('WebSocket credential required')});
@@ -9,7 +10,7 @@ export function createRealtimeBridge({upstreamBase='wss://groupinterview.online:
   if(url.pathname!='/api/realtime'||!token||token.length>4096){socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');return}
   wss.handleUpgrade(req,socket,head,client=>{
    const target=new URL('/api/realtime',upstreamBase);target.searchParams.set('token',token);
-   const upstream=new WebSocket(target,{handshakeTimeout:15000,family:4,maxPayload:2*1024*1024,perMessageDeflate:false});
+   const upstream=new WebSocket(target,{handshakeTimeout:15000,family:4,lookup:backendLookup,maxPayload:2*1024*1024,perMessageDeflate:false});
    const pending=[];let bytes=0;
    const close=()=>{if(upstream.readyState===WebSocket.CONNECTING)upstream.terminate();else upstream.close();if(client.readyState===WebSocket.OPEN)client.close(1011,'Realtime connection ended')};
    client.on('message',(data,binary)=>{
@@ -24,5 +25,6 @@ export function createRealtimeBridge({upstreamBase='wss://groupinterview.online:
  });
  return server;
 }
+
 
 

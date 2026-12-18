@@ -2,7 +2,7 @@ import { SpokenPrefix } from './spokenPrefix.ts';
 /**
  * 语音服务（PRD 4.1.5 / 4.1.6 / 附录 G）
  * - 输入：StepFun ASR（SSE 主路径）→ Web Speech API（兜底）→ 纯文字（降级）
- * - 输出：Qwen3 TTS（HTTP PCM 流式）→ 浏览器 speechSynthesis → 纯文字
+ * - 输出：服务端 StepFun 语音（HTTP PCM 流式）→ 浏览器 speechSynthesis → 纯文字
  * - barge-in v1：用户开始说话/输入即停止当前 AI 播报（TC-04：300ms 内停止）
  * - StepFun / Qwen 密钥只保存在服务端，前端不持 key（C9）
  *
@@ -54,7 +54,7 @@ const openingAudio = new Map<string, Promise<ArrayBuffer | null>>();
 export function preloadOpening() {
   for (const key of ['open->opening', 'opening->intro']) {
     const text = LGD_SCRIPTS[key];
-    const opts = {voiceId: 'Serena', rate: 1};
+    const opts = {voiceId: 'elegantgentle-female', rate: 1, instruction: '沉稳清晰，主持人语气'};
     const cacheKey = audioCacheKey(text, opts);
     if (openingAudio.has(cacheKey)) continue;
     const clip = requestAudio(text, opts, AbortSignal.timeout(30000))
@@ -187,7 +187,7 @@ export class VoiceService {
     return this.caps;
   }
 
-  /** 初始化（幂等）：探测 ASR / Qwen TTS 服务端配置，不可用则降级 */
+  /** 初始化（幂等）：探测 ASR / 语音输出服务端配置，不可用则降级 */
   init(): Promise<VoiceCapabilities> {
     if (!this.initPromise) this.initPromise = this.probeCapabilities();
     return this.initPromise;
@@ -201,7 +201,7 @@ export class VoiceService {
   private async probeInput() {
     if (this.inputMode === 'stepfun-asr') {
       try {
-        const res = await fetch('/api/asr-token', { method: 'POST', signal: AbortSignal.timeout(4000) });
+        const res = await fetch('/api/asr-token', { method: 'POST', signal: AbortSignal.timeout(8000) });
         if (!res.ok) {
           this.setInputMode(this.caps.hasWebSpeech ? 'webspeech' : 'text');
         }
@@ -214,7 +214,7 @@ export class VoiceService {
   private async probeOutput() {
     if (this.outputMode === 'qwen-tts') {
       try {
-        const res = await fetch('/api/tts-token', { method: 'POST', signal: AbortSignal.timeout(4000), headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const res = await fetch('/api/tts-token', { method: 'POST', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json' }, body: '{}' });
         if (!res.ok) {
           this.setOutputMode(this.caps.hasSpeechSynthesis ? 'webspeech-tts' : 'text-only');
         }
@@ -507,8 +507,8 @@ export class VoiceService {
     let completeAudio = false;
     const prefix = new SpokenPrefix(text);
     const reportProgress = () => {
-      if (completeAudio && firstAudioAt !== null && this.audioCtx) {
-        opts.onProgress?.(prefix.sample(this.audioCtx.currentTime, firstAudioAt, this.nextStartTime));
+      if (firstAudioAt !== null && this.audioCtx) {
+        opts.onProgress?.(prefix.sample(this.audioCtx.currentTime, firstAudioAt, completeAudio ? this.nextStartTime : Math.max(this.nextStartTime,firstAudioAt + Array.from(text).length * 0.3)));
       }
     };
     this.reportPlaybackProgress = reportProgress;
@@ -528,7 +528,7 @@ export class VoiceService {
       const res = cached ?? await requestAudio(text, opts, AbortSignal.timeout(ready ? 10000 : 45000));
       if (!res.ok || !res.body) {
         const details = await res.text().catch(() => '');
-        throw new Error(`Qwen TTS 代理失败: ${res.status}${details ? ` ${details.slice(0, 240)}` : ''}`);
+        throw new Error(`语音代理失败: ${res.status}${details ? ` ${details.slice(0, 240)}` : ''}`);
       }
 
       // 抢话/新播报已经顶替本条：丢弃整条流，不点亮说话态、不入队任何音频
@@ -551,7 +551,7 @@ export class VoiceService {
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {if (this.speechChain !== generation) stale = true;break;}
           if (this.speechChain !== generation) {
             stale = true;
             try {
@@ -598,6 +598,7 @@ export class VoiceService {
         if (this.ttsReader === reader) this.ttsReader = null;
         reader.releaseLock();
       }
+      if (stale) return;
       completeAudio = true;
       reportProgress();
       console.info('[voice-metrics] tts_stream_complete_ms', {
@@ -606,7 +607,7 @@ export class VoiceService {
       });
     } catch (err) {
       if (!stale) {
-        console.error('Qwen TTS 失败，降级浏览器语音/文字播报:', err);
+        console.error('语音输出失败，降级浏览器语音/文字播报:', err);
         this.setOutputMode(this.caps.hasSpeechSynthesis ? 'webspeech-tts' : 'text-only');
         // 首段失败也立即用浏览器播出，不能只让后续台词享受降级。
         if (this.caps.hasSpeechSynthesis && this.speechChain === generation) {
@@ -805,3 +806,4 @@ function splitForQwenTts(text: string, maxChars: number): string[] {
   }
   return chunks;
 }
+

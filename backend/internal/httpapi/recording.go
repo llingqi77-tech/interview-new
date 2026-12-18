@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -74,6 +75,7 @@ func transcribeRecording(w http.ResponseWriter, r *http.Request, key, audio stri
 		}
 		retryable := res.StatusCode == 429 || res.StatusCode >= 500 || result.Error.Code == "upstream_rate_limit"
 		if !retryable || attempt >= 1 {
+			slog.Warn("recording gateway rejected audio", "status", res.StatusCode, "code", result.Error.Code)
 			httpx.Err(w, 502, "录音转写失败")
 			return
 		}

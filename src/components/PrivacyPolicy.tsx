@@ -43,10 +43,10 @@ const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onClose }) => {
               <b className="text-ink">DeepSeek</b>：处理题目生成、角色发言与面后分析所需的文本内容（题目、对话历史）。
             </li>
             <li>
-              <b className="text-ink">StepFun</b> 仅在未配置 OpenAI Next 的部署中提供录音转写。
+              <b className="text-ink">StepFun</b> 处理连续语音识别，并根据角色台词生成语音。
             </li>
             <li>
-              <b className="text-ink">OpenAI Next</b> 通过 Whisper 转写你提交的录音，通过 Qwen3 TTS 合成角色语音。浏览器语音识别作为备用方式，可能由浏览器厂商处理音频。
+              <b className="text-ink">OpenAI Next</b> 仅在选择相应兼容服务时，通过 Whisper 转写录音或通过 Qwen3 TTS 合成角色语音。浏览器语音识别作为备用方式，可能由浏览器厂商处理音频。
             </li>
             <li>API 密钥仅保存在服务端，前端不持有任何密钥。</li>
           </ul>
@@ -73,3 +73,4 @@ const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onClose }) => {
 };
 
 export default PrivacyPolicy;
+

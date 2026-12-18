@@ -40,6 +40,7 @@ export interface RealtimeEvents {
   onOpen?(): void;
   /** Upstream session and microphone are both ready to accept speech. */
   onReady?(): void;
+  onReconnecting?(): void;
 }
 export type RealtimeState = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
 
@@ -347,6 +348,7 @@ export class RealtimeClient {
   }
 
   setSilenceDuration(ms: number): void {
+    if (this.opts.silenceDurationMs === ms) return;
     this.opts.silenceDurationMs = ms;
     if (this._state === 'open') this.sendJson({type:'session.update', session:{turn_detection:{
       type:'server_vad', prefix_padding_ms:500, silence_duration_ms:ms,
@@ -527,6 +529,8 @@ export class RealtimeClient {
         this.events.onClose();
         return;
       }
+      this.inputText.clear();
+      this.events.onReconnecting?.();
       // 非主动断线：指数退避重连，耗尽即降级
       const delays = this.opts.reconnectDelaysMs;
       if (this.reconnectAttempt < delays.length) {
@@ -878,4 +882,5 @@ class MicTapProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('mic-tap', MicTapProcessor);
 `;
+
 

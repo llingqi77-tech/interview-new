@@ -129,7 +129,7 @@ test('complete LGD continuous-input flow reaches a report with eight user uttera
   const result=final!;
   assert.equal(result.messages.filter(m=>m.senderId==='user').length,8);
   const voices=new Set(spoken.map(s=>s.voice));
-  assert.deepEqual([...voices].sort(),['Cherry','Chelsie','Ethan','Serena'].sort());
+  assert.deepEqual([...voices].sort(),['elegantgentle-female','wenrounansheng','livelybreezy-female','qingchunshaonv'].sort());
   assert.ok(result.events.some(e=>e.event_type==='stage_change'&&e.target==='SUMMARY'));
   const report=buildReport({format:'lgd',transcripts:result.messages,events:result.events,sessionStartAt:result.start,durationMs:Date.now()-result.start,visualEnabled:false});
   assert.ok(Number.isFinite(report.overall_score));
@@ -182,6 +182,20 @@ test('barge-in commits heard prefix before the user answer',async(t)=>{
   const prefix=messages.findIndex(m=>m.content==='我赞同…');
   const user=messages.findIndex(m=>m.content==='先确认实验设计');
   assert.ok(prefix>=0&&user>prefix);assert.ok(!messages.some(m=>m.content==='我赞同以续费率衡量。'));
+ }finally{h.c.dispose()}
+});
+
+
+
+test('reconnecting after unfinished input releases the floor and asks for a repeat',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});h.events.onVadStart();
+  h.events.onReconnecting?.();
+  assert.equal(h.c.store.getSnapshot().userSpeaking,false);
+  assert.equal(h.c.store.getSnapshot().realtimeStatus,'connecting');
+  h.events.onReady?.();
+  assert.equal(h.c.store.getSnapshot().realtimeStatus,'active');
+  assert.match(h.c.store.getSnapshot().recordingHint,/重说/);
  }finally{h.c.dispose()}
 });
 
