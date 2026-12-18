@@ -208,6 +208,7 @@ export class RealtimeClient {
       model: string;
       /** 部署提供的 HTTP/1.1-only WS 端口（生产 Caddy 的 8443） */
       ws_port?: number | string;
+      ws_url?: string;
     };
     const sameOrigin = opts.wsUrl ?? defaultWsUrl(cfg.token);
     const rawPort = typeof cfg.ws_port === 'number' ? cfg.ws_port : Number(cfg.ws_port);
@@ -218,8 +219,10 @@ export class RealtimeClient {
       !opts.wsUrl && wsPort && typeof window !== 'undefined' && window.location.protocol === 'https:'
         ? defaultWsUrl(cfg.token, wsPort)
         : null;
+    const direct = !opts.wsUrl ? configuredWsUrl(cfg.ws_url, cfg.token) : null;
+    const primary = direct ?? sameOrigin;
     const fallbackUrl =
-      opts.wsFallbackUrl ?? (alternate && alternate !== sameOrigin ? alternate : null);
+      opts.wsFallbackUrl ?? (direct ? sameOrigin : alternate && alternate !== sameOrigin ? alternate : null);
     const refreshUrl = async (current: string) => {
       const next = await fetchFn(opts.tokenUrl ?? '/api/realtime-token', {method:'POST',signal:AbortSignal.timeout(8000)});
       if (!next.ok) throw new RealtimeUnavailableError('realtime credential refresh failed');
@@ -229,7 +232,7 @@ export class RealtimeClient {
       url.searchParams.set('token',fresh.token);
       return current.startsWith('/') ? url.pathname + url.search : url.href;
     };
-    return new RealtimeClient({ ...opts, url: sameOrigin, fallbackUrl, model: cfg.model, refreshUrl });
+    return new RealtimeClient({ ...opts, url: primary, fallbackUrl, model: cfg.model, refreshUrl });
   }
 
   private readonly opts: ResolvedOptions;
@@ -793,6 +796,20 @@ export class RealtimeClient {
       }
     }
   }
+}
+
+function configuredWsUrl(raw: string | undefined, token: string): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/api/realtime' ||
+      (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.protocol !== 'wss:')) return null;
+    url.hash = '';
+    url.search = '';
+    url.searchParams.set('token', token);
+    return url.href;
+  } catch { return null; }
 }
 
 function defaultWsUrl(token: string, port?: number): string {

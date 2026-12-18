@@ -10,7 +10,8 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function run(cancel){
  const mode=cancel?'cancel-reply':'ignore-reply';const events=[],transcripts=[];
  const credential=await fetch(base+'/api/realtime-token',{method:'POST'}).then(r=>r.json());
- const url=new URL('/api/realtime',process.env.PROBE_WS_BASE||base);url.protocol='wss:';url.searchParams.set('token',credential.token);
+ const url=new URL(process.env.PROBE_WS_BASE?'/api/realtime':credential.ws_url||'/api/realtime',process.env.PROBE_WS_BASE||base);url.protocol='wss:';url.searchParams.set('token',credential.token);
+ console.log('[ASR-ROUTE]',url.origin+url.pathname);
  const socket=new WebSocket(url,{handshakeTimeout:15000});let ready=false,frames=[],closed=false,lastFinal=0;
  const log=(type,data={})=>{events.push({at:Date.now(),type,...data});console.log(mode,type,JSON.stringify(data))};
  socket.on('open',()=>socket.send(JSON.stringify({type:'session.update',session:{modalities:['text','audio'],instructions:'你只负责识别用户语音，不要回答，不要生成语音。',input_audio_format:'pcm16',output_audio_format:'pcm16',turn_detection:{type:'server_vad',prefix_padding_ms:500,silence_duration_ms:1500,energy_awakeness_threshold:1200}}})));

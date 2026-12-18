@@ -26,14 +26,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
-      - name: Compare direct and bridged two-turn ASR transport
-        run: |
-          PROBE_MODE=cancel PROBE_LABEL=direct PROBE_WS_BASE=https://groupinterview.online:8443 node scripts/probe-asr-lifecycle.mjs &
-          direct=$!
-          PROBE_MODE=cancel PROBE_LABEL=bridge node scripts/probe-asr-lifecycle.mjs &
-          bridge=$!
-          wait "$direct"
-          wait "$bridge"
+      - name: Verify two audio turns through the configured production route
+        run: PROBE_MODE=cancel PROBE_LABEL=configured node scripts/probe-asr-lifecycle.mjs
       - run: node scripts/probe-live-routing.mjs
       - run: node scripts/probe-live-voice.mjs
       - run: node scripts/probe-role-voices.mjs

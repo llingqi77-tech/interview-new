@@ -555,3 +555,19 @@ test('muting unfinished input replaces that session rather than carrying stale a
 });
 
 
+
+test('configured ECS authority is primary; failed direct handshake uses the frontend relay',async()=>{
+ const h=await makeClient({initialRetryDelaysMs:[1],fetchFn:async()=>new Response(JSON.stringify({token:'safe-token',model:'step-audio-2-mini',ws_url:'wss://groupinterview.online:8443/api/realtime'}))});
+ try{
+  h.client.start();
+  assert.equal(h.urls[0],'wss://groupinterview.online:8443/api/realtime?token=safe-token');
+  h.sockets[0].drop();await sleep(15);
+  assert.equal(h.urls[1],'/api/realtime?token=safe-token');
+ }finally{h.client.dispose()}
+});
+test('invalid configured realtime authority keeps the same-origin path',async()=>{
+ for(const ws_url of ['https://bad.example/api/realtime','wss://name:pass@bad.example/api/realtime','wss://bad.example/wrong']){
+  const h=await makeClient({fetchFn:async()=>new Response(JSON.stringify({token:'safe',model:'step-audio-2-mini',ws_url}))});
+  try{h.client.start();assert.equal(h.urls[0],'/api/realtime?token=safe')}finally{h.client.dispose()}
+ }
+});

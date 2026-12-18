@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,11 +288,19 @@ func (s *Server) handleRealtimeToken(w http.ResponseWriter, r *http.Request) {
 		"token": issued.Token, "expires_in": issued.ExpiresIn, "expires_at": issued.ExpiresAt,
 		"endpoint": endpoint, "model": model,
 	}
-	// 同源 WS 升级在部分 Firefox / 网络组合下会被重置（1006）；生产下发
-	// 8443 的 HTTP/1.1-only 备用入口，前端只在握手失败后切换。未配置时保持同源，不影响本地开发。
+	// Send the backend authority, not the static frontend hostname. Caddy and the
+	// fixed HTTP proxy preserve this Host; www:8443 belongs to Vercel, not ECS.
 	if raw := strings.TrimSpace(s.getenv("REALTIME_WS_PORT")); raw != "" {
 		if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
 			payload["ws_port"] = port
+			host := r.Host
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+			host = strings.Trim(host, "[]")
+			if host != "" {
+				payload["ws_url"] = (&url.URL{Scheme: "wss", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/api/realtime"}).String()
+			}
 		}
 	}
 	httpx.JSON(w, 200, payload)

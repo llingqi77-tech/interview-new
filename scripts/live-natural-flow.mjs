@@ -28,6 +28,8 @@ globalThis.fetch=async(url,opts={})=>{
 };
 globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
+const routes=new Set();
+function liveSocket(url){const target=new URL(url,base);const route=target.origin+target.pathname;routes.add(route);console.log("[LIVE-ROUTE]",route);return new WebSocket(target)}
 let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0,reconnectCount=0,audioAttempts=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(check,label,ms=120000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error('Timed out: '+label);await sleep(50)}};
@@ -91,7 +93,7 @@ async function say(text){
 }
 if(process.env.LIVE_ASR_ONLY==='1'){
  const client=await RealtimeClient.create({channel:'ear',silenceDurationMs:3000,
-  wsFactory:url=>new WebSocket(new URL(url,base)),
+  wsFactory:liveSocket,
   micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}},
   events:{onReconnecting(){reconnectCount++;frames=[];console.log('[asr-reconnecting]')},onVadStart(){console.log('[vad] start')},onVadStop(){console.log('[vad] stop')},
    onUserTranscript:p=>{console.log('[asr]',JSON.stringify(p));if(p.isFinal)finals.push(p.text)},
@@ -125,7 +127,7 @@ const controller=new SessionController({
  createRealtimeClient:async opts=>{
   const events={...opts.events,onReconnecting:()=>{reconnectCount++;frames=[];console.log('[asr-reconnecting]');opts.events.onReconnecting?.()},onError:e=>{realtimeErrors.push(e);console.log('[asr-error]',JSON.stringify(e));opts.events.onError(e)},
    onUserTranscript:p=>{if(p.isFinal){finals.push(p.text);console.log('[asr-final]',p.text)}opts.events.onUserTranscript(p)}};
-  return RealtimeClient.create({...opts,events,wsFactory:url=>new WebSocket(new URL(url,base)),micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}}});
+  return RealtimeClient.create({...opts,events,wsFactory:liveSocket,micFactory:async receiver=>{frameReceiver=receiver;return{echoCancellation:true,stop(){frameReceiver=null}}}});
  },
  onFinish:(messages,events,start)=>{finished={messages,events,start}}
 });
@@ -165,7 +167,7 @@ try{
  const saved=await fetch('/api/sessions/'+session.id+'/report');
  assert.equal(saved.status,200,'persisted report can be reloaded');
 
- const result={backend:base,sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
+ const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
 
