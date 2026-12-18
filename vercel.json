@@ -13,7 +13,7 @@
         "iad1"
       ]
     },
-    "api/[...path].js": {
+    "api/http-proxy.js": {
       "maxDuration": 300,
       "regions": [
         "iad1"
@@ -22,8 +22,12 @@
   },
   "rewrites": [
     {
+      "source": "/api/:path((?!realtime$|http-proxy$).*)",
+      "destination": "/api/http-proxy?__route=:path*"
+    },
+    {
       "source": "/healthz",
-      "destination": "/api/healthz"
+      "destination": "/api/http-proxy?__route=healthz"
     },
     {
       "source": "/((?!api/|assets/|vision/|avatars/).*)",

@@ -24,3 +24,32 @@ test('health proxy maps to the backend health endpoint',async()=>{
  finally{proxy.close();upstream.close()}
 });
 
+
+test('nested report and analyze rewrites retain method, path, query and backend errors',async()=>{
+ const seen:string[]=[];
+ const upstream=http.createServer((req,res)=>{
+  seen.push(req.method+' '+req.url);
+  res.writeHead(404,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'报告不存在'}));
+ });
+ upstream.listen(0,'127.0.0.1');await once(upstream,'listening');
+ const proxy=http.createServer(createHttpProxy({upstreamBase:'http://127.0.0.1:'+(upstream.address() as AddressInfo).port}));
+ proxy.listen(0,'127.0.0.1');await once(proxy,'listening');
+ const base='http://127.0.0.1:'+(proxy.address() as AddressInfo).port;
+ try{
+  const report=await fetch(base+'/api/http-proxy?__route=sessions/123/report&format=json');
+  assert.equal(report.status,404);assert.deepEqual(await report.json(),{error:'报告不存在'});
+  await fetch(base+'/api/http-proxy?__route=sessions/123/analyze',{method:'POST'});
+  await fetch(base+'/api/sessions/123/visual?__route=sessions/123/visual',{method:'POST'});
+  assert.deepEqual(seen,['GET /api/sessions/123/report?format=json','POST /api/sessions/123/analyze','POST /api/sessions/123/visual']);
+ }finally{proxy.close();upstream.close()}
+});
+test('rewritten proxy rejects absolute URLs and traversal before touching upstream',async()=>{
+ const proxy=http.createServer(createHttpProxy({upstreamBase:'http://127.0.0.1:1'}));
+ proxy.listen(0,'127.0.0.1');await once(proxy,'listening');
+ const base='http://127.0.0.1:'+(proxy.address() as AddressInfo).port;
+ try{
+  for(const route of ['https://bad.example/api','sessions/../settings','/settings','']){
+   const r=await fetch(base+'/api/http-proxy?__route='+encodeURIComponent(route));assert.equal(r.status,400);
+  }
+ }finally{proxy.close()}
+});
