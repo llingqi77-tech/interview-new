@@ -64,3 +64,11 @@ Vercel 原生 Node 函数的方括号动态文件在本部署只匹配一个路�
 实音脚本使用 SetupForm 相同的 generateCandidates 与固定种子，包含候选人学校、专业、实习背景；完整传递文字 LLM 的流式回调，统计收到的增量。正常真人回合等待主持提示播完，单独的插话回合仍在候选人播放时注入语音。它检查转写覆盖率、前缀在真人发言之前、报告会话与分数一致，以及七段发言实际落库。
 
 实音工作流串行共享生产语音额度，四音色依次检查，保留发布后的完整验收与手动完整验收。工作流与音频证据可在 [Real voice acceptance](https://github.com/llingqi77-tech/interview-new/actions/workflows/live-voice.yml) 查看；没有 result.json / LIVE-PASS 的失败运行不能算整场通过。
+
+## Step 5 互动回合的推理投入
+
+线上生效的文字模型是 Step 5，原配置没有指定推理档。ECS 内使用相同的候选人提示词做了一次对照：默认档首内容 10,635 ms、完整响应 11,354 ms；low 档首内容 1,469 ms、完整响应 2,807 ms，两次均返回完整回复 JSON。这是单样本诊断，不是延迟 SLA。记录：[Backend diagnostics](https://github.com/llingqi77-tech/interview-new/actions/runs/50273449403)。
+
+客户端现在仅对官方 StepFun 端点的 step-5 / step-5-preview 互动 reply 默认发送 reasoning_effort=low。DEEPSEEK_REASONING_REPLY 等 action 配置优先，其次是显式 DEEPSEEK_REASONING。报告、出题和其他模型保留原策略；没有延长前端超时，也没有更换文字或语音模型。
+
+策略回归同时检查互动低推理档、报告隔离、其他厂商隔离及显式配置的优先级。模型参数依据：[Step 5 官方文档](https://platform.stepfun.ai/docs/en/guides/models/step-5)。
