@@ -12,15 +12,15 @@ export function createRealtimeBridge({upstreamBase='wss://groupinterview.online:
    const target=new URL('/api/realtime',upstreamBase);target.searchParams.set('token',token);
    const upstream=new WebSocket(target,{handshakeTimeout:15000,family:4,lookup:backendLookup,maxPayload:2*1024*1024,perMessageDeflate:false});
    const pending=[];let bytes=0;
-   const close=()=>{if(upstream.readyState===WebSocket.CONNECTING)upstream.terminate();else upstream.close();if(client.readyState===WebSocket.OPEN)client.close(1011,'Realtime connection ended')};
+   const close=(reason='transport')=>{console.warn('[realtime-bridge-close]',{reason,upstreamBytes:upstream.bufferedAmount,clientBytes:client.bufferedAmount});if(upstream.readyState===WebSocket.CONNECTING)upstream.terminate();else upstream.close();if(client.readyState===WebSocket.OPEN)client.close(1011,'Realtime connection ended')};
    client.on('message',(data,binary)=>{
-    if(upstream.readyState===WebSocket.OPEN){if(upstream.bufferedAmount>2*1024*1024){close();return}upstream.send(data,{binary})}
+    if(upstream.readyState===WebSocket.OPEN){if(upstream.bufferedAmount>2*1024*1024){close('upstream backlog');return}upstream.send(data,{binary})}
     else if(upstream.readyState===WebSocket.CONNECTING){bytes+=data.length;if(bytes>2*1024*1024){close();return}pending.push([data,binary])}
    });
    upstream.on('open',()=>{if(client.readyState!==WebSocket.OPEN){upstream.close();return}for(const [data,binary] of pending)upstream.send(data,{binary});pending.length=0});
-   upstream.on('message',(data,binary)=>{if(client.readyState===WebSocket.OPEN){if(client.bufferedAmount>2*1024*1024){close();return}client.send(data,{binary})}});
+   upstream.on('message',(data,binary)=>{if(client.readyState===WebSocket.OPEN){if(client.bufferedAmount>2*1024*1024){close('client backlog');return}client.send(data,{binary})}});
    client.on('close',()=>{if(upstream.readyState===WebSocket.CONNECTING)upstream.terminate();else upstream.close()});
-   client.on('error',close);upstream.on('error',close);upstream.on('close',()=>{if(client.readyState===WebSocket.OPEN)client.close(1011,'Realtime connection ended')});
+   client.on('error',e=>{console.warn('[realtime-bridge-error]',{side:'client',code:e.code,message:e.message?.slice(0,120)});close('client error')});upstream.on('error',e=>{console.warn('[realtime-bridge-error]',{side:'upstream',code:e.code,message:e.message?.slice(0,120)});close('upstream error')});upstream.on('close',(code,reason)=>{console.warn('[realtime-upstream-close]',{code,reason:reason.toString().slice(0,100)});if(client.readyState===WebSocket.OPEN)client.close(1011,'Realtime connection ended')});
   });
  });
  return server;
