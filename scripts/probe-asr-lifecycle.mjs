@@ -43,3 +43,5 @@ writeFileSync('artifacts/live-natural-voice/asr-lifecycle-'+(process.env.PROBE_L
 console.log('[LIFECYCLE]',JSON.stringify(results.map(r=>({mode:r.mode,transcripts:r.transcripts,close:r.events.find(e=>e.type==='close')}))));
 
 
+
+if(results.some(r=>r.transcripts.length!==2))throw new Error('Two-turn ASR transport probe failed');
