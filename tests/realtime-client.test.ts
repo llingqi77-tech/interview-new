@@ -40,7 +40,7 @@ class MockWs implements WsLike {
   open(confirm = true): void {
     this.readyState = 1;
     this.onopen?.();
-    if (confirm) this.emit({ type: 'session.created', session: {} });
+    if (confirm) {this.emit({ type: 'session.created', session: {} });this.emit({type:'session.updated',session:{}})}
   }
   emit(obj: Record<string, unknown>): void {
     this.onmessage?.({ data: JSON.stringify(obj) });
@@ -464,6 +464,9 @@ test('input readiness is reported after microphone setup, never at websocket upg
  assert.equal(ready,0);
  h.sockets[0].emit({type:'session.created'});
  await new Promise(r=>setTimeout(r,0));
+ assert.equal(ready,0,'session configuration has not been acknowledged');
+ h.sockets[0].emit({type:'session.updated'});
+ await new Promise(r=>setTimeout(r,0));
  assert.equal(ready,1);
  h.client.dispose();
 });
@@ -529,6 +532,25 @@ test('repeated provider server errors exhaust a bounded recovery budget',async()
    if(i<2){assert.ok(!h.events.log.includes('error:server_error'));ws.drop();await sleep(20)}
   }
   assert.equal(h.sockets.length,3);assert.equal(h.events.log.filter(x=>x==='error:server_error').length,1);
+ }finally{h.client.dispose()}
+});
+
+
+
+test('completed input mute/resume does not clear provider state',async()=>{
+ const h=await makeClient({channel:'ear'});try{
+  h.client.start();h.sockets[0].open();
+  h.sockets[0].emit({type:'input_audio_buffer.speech_started'});
+  h.sockets[0].emit({type:'conversation.item.input_audio_transcription.completed',item_id:'done',transcript:'完整发言'});
+  h.client.setMuted(true);h.client.setMuted(false);
+  assert.equal(h.sockets[0].closed,false);
+  assert.equal(h.sockets[0].sentJson().filter(x=>x.type==='input_audio_buffer.clear').length,0);
+ }finally{h.client.dispose()}
+});
+test('muting unfinished input replaces that session rather than carrying stale audio',async()=>{
+ const h=await makeClient({channel:'ear'});try{
+  h.client.start();h.sockets[0].open();h.sockets[0].emit({type:'input_audio_buffer.speech_started'});
+  h.client.setMuted(true);assert.equal(h.sockets[0].closed,true);
  }finally{h.client.dispose()}
 });
 

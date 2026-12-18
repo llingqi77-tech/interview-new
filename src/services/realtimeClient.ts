@@ -244,6 +244,8 @@ export class RealtimeClient {
   private micEchoCancellation: boolean | null = null;
   private readonly playback: RealtimePlayback;
   private muted = false;
+  private inputInFlight = false;
+  private upstreamConfigured = false;
   private inputText = new Map<string, string>();
   private completedInputs = new Set<string>();
   private disposed = false;
@@ -337,15 +339,19 @@ export class RealtimeClient {
     this._state = 'closed';
     this.playback.dispose();
   }
-  /** 静音：停止上行帧（采集保持，避免重复 getUserMedia 权限弹窗） */
+  /** Mute releases capture. Only unfinished input needs a fresh provider session. */
   setMuted(muted: boolean): void {
+    const discard = muted && !this.muted && this.inputInFlight;
     if (muted && !this.muted) {
-      this.sendJson({type: 'input_audio_buffer.clear'});
       this.inputText.clear();
       this.clearVadConfirm();
       this.stopMic();
     }
     this.muted = muted;
+    if (discard && this.ws?.readyState === 1) {
+      this._state = 'connecting';
+      this.ws.close();
+    }
     if (!muted && this.everOpened) void this.startMic();
   }
 
@@ -427,6 +433,8 @@ export class RealtimeClient {
   // ==================== 内部 ====================
 
   private connect(url: string = this.currentUrl): void {
+    this.upstreamConfigured = false;
+    this.inputInFlight = false;
     this.currentUrl = url;
     this.connectStartedAt = Date.now();
     this._state = 'connecting';
@@ -570,7 +578,7 @@ export class RealtimeClient {
     switch (msg.type) {
       case 'input_audio_buffer.speech_started':
         // 嘴会话不听麦克风，误触发的 VAD 不能取消正在播的台词
-        if (this.channel !== 'mouth' && !this.muted) this.handleVadStart();
+        if (this.channel !== 'mouth' && !this.muted) {this.inputInFlight = true;this.handleVadStart();}
         break;
       case 'input_audio_buffer.speech_stopped':
         // Input must finish before cancelling the separately created automatic response.
@@ -585,6 +593,7 @@ export class RealtimeClient {
         break;
       case 'conversation.item.input_audio_transcription.delta': {
         if (this.muted) break;
+        this.inputInFlight = true;
         const id = String(msg.item_id ?? 'current');
         if (this.completedInputs.has(id)) break;
         const text = typeof msg.transcript === 'string' ? msg.transcript
@@ -594,6 +603,7 @@ export class RealtimeClient {
         break;
       }
       case 'conversation.item.input_audio_transcription.completed': {
+        this.inputInFlight = false;
         if (this.muted) break;
         const id = typeof msg.item_id === 'string' ? msg.item_id : undefined;
         if (id && this.completedInputs.has(id)) break;
@@ -644,7 +654,8 @@ export class RealtimeClient {
         }
         this.reconnectAttempt = 0;
         this.initialAttempt = 0;
-        if (this.channel !== 'mouth') void this.startMic();
+        if (msg.type === 'session.updated') this.upstreamConfigured = true;
+        if (this.channel !== 'mouth' && this.upstreamConfigured) void this.startMic();
         break;
       case 'error': {
         const code = msg.error?.type ?? 'REALTIME_ERROR';
@@ -723,7 +734,7 @@ export class RealtimeClient {
   }
 
   private async startMic(): Promise<void> {
-    if (this.muted || this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
+    if (!this.upstreamConfigured || this.muted || this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
     this.micStarting = true;
     try {
       const micFactory = this.opts.micFactory ?? defaultMicFactory;
