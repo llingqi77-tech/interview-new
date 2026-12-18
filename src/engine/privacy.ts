@@ -22,8 +22,8 @@ export const PRIVACY = {
   /** 第三方 API 分工 */
   thirdParties: [
     { name: 'DeepSeek', scope: '题目生成、角色发言、面后分析等文本任务', credential: 'API 密钥仅保存在服务端' },
-    { name: 'StepFun', scope: '未配置 OpenAI Next 时提供 ASR 语音识别', credential: '凭证由服务端短时签发' },
-    { name: 'OpenAI Next', scope: 'Whisper 录音转写与 Qwen3 TTS 角色语音合成', credential: 'API 密钥仅保存在服务端' },
+    { name: 'StepFun', scope: '连续语音识别与角色语音播报', credential: '凭证由服务端短时签发' },
+    { name: 'OpenAI Next', scope: '显式选择兼容服务时的 Whisper 录音转写或 Qwen3 TTS 合成', credential: 'API 密钥仅保存在服务端' },
   ] as ThirdParty[],
   /** 用途 */
   purpose: ['仅用于生成本次面后评估报告', '产品改进分析'],
@@ -37,3 +37,4 @@ export const CONSENT_ITEMS = [
 ];
 
 export const CONSENT_SUMMARY = '同意保存本次面试的转写文本与聚合特征用于面后评估；原始音频/视频默认不保存。';
+
