@@ -3,6 +3,7 @@ import {setDefaultResultOrder} from 'node:dns';
 import {spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import WebSocket from 'ws';
+import {wav,sseAudio} from './live-audio.mjs';
 import {SessionController} from '../src/session/sessionController.ts';
 import {RealtimeClient} from '../src/services/realtimeClient.ts';
 import {VoiceService} from '../src/services/voiceService.ts';
@@ -12,7 +13,19 @@ import {generateAIReply,generateInterviewReport} from '../src/services/geminiSer
 setDefaultResultOrder('ipv4first');
 const base=process.env.LIVE_BASE_URL||'https://www.groupinterview.online';
 const realFetch=globalThis.fetch;
-globalThis.fetch=(url,opts={})=>realFetch(new URL(url,base).href,{...opts,signal:opts.signal??AbortSignal.timeout(90000)});
+globalThis.fetch=async(url,opts={})=>{
+ const target=new URL(url,base);
+ const response=await realFetch(target.href,{...opts,signal:opts.signal??AbortSignal.timeout(90000)});
+ if(target.pathname!=='/api/tts'||!response.ok||!response.body)return response;
+ const reader=response.body.getReader(),decoder=new TextDecoder();let body='',saved=false,cancelled=false;
+ let request={};try{request=JSON.parse(opts.body??'{}')}catch{}
+ const save=()=>{if(saved)return;saved=true;const {pcm,transcript}=sseAudio(body,{partial:true});if(pcm.length){const id=++audioIndex;writeFileSync(out+'/'+id+'-'+(request.voice_id??'voice')+'.wav',wav(pcm));writeFileSync(out+'/'+id+'.json',JSON.stringify({voice:request.voice_id,text:request.text,transcript,bytes:pcm.length,cancelled}))}};
+ const stream=new ReadableStream({
+  async pull(controller){try{const r=await reader.read();if(r.done){save();if(!cancelled)controller.close()}else{body+=decoder.decode(r.value,{stream:true});if(!cancelled)controller.enqueue(r.value)}}catch(e){save();if(!cancelled)controller.error(e)}},
+  async cancel(){cancelled=true;save();await reader.cancel()}
+ });
+ return new Response(stream,{status:response.status,headers:response.headers});
+};
 globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
 let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0;
@@ -41,7 +54,7 @@ const originalSpeak=VoiceService.prototype.speak;
 VoiceService.prototype.speak=async function(text,opts){ttsVoices.add(opts.voiceId);await originalSpeak.call(this,text,opts);assert.equal(this.outputMode,'qwen-tts','real provider audio must not silently fall back')};
 const tick=setInterval(()=>{frameReceiver?.((frames.shift()??Buffer.alloc(4800)).toString('base64'))},100);
 async function synthesize(text){
- const res=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,voice_id:'Ethan',rate:1})});
+ const res=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,voice_id:'wenrounansheng',rate:1})});
  assert.equal(res.status,200,'user speech synthesis');
  const chunks=[];
  for(const block of (await res.text()).split('\n\n')){

@@ -53,9 +53,10 @@ var Groups = []Group{
 	{
 		ID:          "voice",
 		Title:       "语音",
-		Description: "ASR / Realtime 使用 StepFun；语音合成使用 OpenAI Next 的 Qwen TTS。密钥仅保存在服务端。",
+		Description: "实时识别与语音播报使用 StepFun；Qwen 可作为显式选择的兼容服务。密钥仅保存在服务端。",
 		Fields: []Field{
 			{Key: "STEPFUN_API_KEY", Label: "API Key", Secret: true},
+			{Key: "TTS_PROVIDER", Label: "播报服务", Placeholder: "stepfun", Hint: "默认 stepfun；仅在 Qwen 凭证有效时选择 qwen"},
 			{Key: "STEPFUN_ASR_MODEL", Label: "识别模型", Placeholder: "stepaudio-2.5-asr"},
 			{Key: "STEPFUN_REALTIME_MODEL", Label: "实时模型", Placeholder: "stepaudio-2.5-realtime"},
 			{Key: "OPENAI_NEXT_API_KEY", Label: "OpenAI Next API Key", Secret: true},

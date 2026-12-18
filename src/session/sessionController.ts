@@ -507,7 +507,7 @@ export class SessionController {
 
   private ttsVoiceFor(roleId: string): string {
     const index = this.deps.roles.findIndex(role => role.id === roleId);
-    return index < 0 ? 'Serena' : ['Ethan', 'Cherry', 'Chelsie'][index % 3];
+    return index < 0 ? 'elegantgentle-female' : ['wenrounansheng', 'livelybreezy-female', 'qingchunshaonv'][index % 3];
   }
 
   private realtimeFinalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1181,7 +1181,7 @@ export class SessionController {
     const create = this.deps.createRealtimeClient ?? ((opts: RealtimeClientOptions) => RealtimeClient.create(opts));
     return RealtimeVoiceRouter.connect({
       speakers: collectVoiceSpeakers(this.format, this.deps.roles),
-      // AI 角色播报走 Qwen HTTP TTS；保留一条 Realtime 耳会话处理 VAD 与转写。
+      // AI 角色播报走 StepFun HTTP PCM 流；保留一条 Realtime 耳会话处理 VAD 与转写。
       enableMouths: false,
       createClient: opts => create({...opts, silenceDurationMs:3000, confirmWindowMs:160, cooldownMs:250}),
       createLanes: this.deps.createVoiceLanes,
@@ -1240,7 +1240,7 @@ export class SessionController {
     this.syncRealtimeInput();
     router.start();
     this.store.set({ realtimeStatus: router.ear.state === 'open' ? 'active' : 'connecting' });
-    console.info('[voice-metrics] realtime_path_active', { input: 'stepfun_realtime', output: 'qwen_tts_http_sse' });
+    console.info('[voice-metrics] realtime_path_active', { input: 'stepfun_realtime', output: 'stepfun_tts_http_sse' });
   }
 
   private failRealtime(generation: number, err: unknown): void {

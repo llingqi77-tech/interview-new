@@ -30,33 +30,6 @@ jobs:
           docker compose --env-file deploy.env ps
           echo VOICE_MODEL
           docker compose --env-file deploy.env exec -T app sh -c 'printenv QWEN_TTS_MODEL QWEN_TTS_VOICE' < /dev/null || true
-          python3 - <<'VOICEPY'
-          import json,subprocess,urllib.request,urllib.error
-          container=subprocess.check_output(['docker','compose','--env-file','deploy.env','ps','-q','app'],text=True).strip()
-          info=json.loads(subprocess.check_output(['docker','inspect',container],text=True))[0]
-          env=dict(v.split('=',1) for v in info['Config']['Env'] if '=' in v)
-          try:
-           runtime=json.loads(subprocess.check_output(['docker','exec',container,'cat',env.get('RUNTIME_CONFIG_FILE','/data/.runtime-config.json')],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True))
-           env.update({k:v for k,v in runtime.items() if isinstance(v,str) and v})
-           print('VOICE_CONFIG_SOURCE','runtime overlay loaded')
-          except (subprocess.CalledProcessError,json.JSONDecodeError):
-           print('VOICE_CONFIG_SOURCE','environment only')
-          key=env.get('OPENAI_NEXT_API_KEY','')
-          model=env.get('QWEN_TTS_MODEL','qwen3-tts-flash')
-          print('VOICE_MODEL',model)
-          for voice in ['Serena','Ethan','Cherry','Chelsie','Ryan','Aiden','Dylan','Jada']:
-           request=urllib.request.Request('https://api.openai-next.com/v1/audio/speech',data=json.dumps({'model':model,'input':'我们先明确目标用户，再验证方案。','voice':voice,'response_format':'pcm','speed':1,'stream_format':'sse'}).encode(),headers={'User-Agent':'Go-http-client/1.1','Content-Type':'application/json','Authorization':'Bearer '+key})
-           try:
-            with urllib.request.urlopen(request,timeout=25) as response:
-             audio=response.read()
-             print(json.dumps({'voice':voice,'status':response.status,'contentType':response.headers.get('Content-Type'),'bytes':len(audio)}))
-           except urllib.error.HTTPError as error:
-            payload=error.read(600).decode(errors='replace')
-            print(json.dumps({'voice':voice,'status':error.code,'error':payload}))
-           except Exception as error:
-            print(json.dumps({'voice':voice,'error':type(error).__name__}))
-          
-          VOICEPY
           echo SYSTEM_STATE
           df -h / /var/lib/docker
           docker system df
