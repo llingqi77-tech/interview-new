@@ -310,6 +310,8 @@ export class RealtimeClient {
     return this._state;
   }
 
+  isInputInFlight(): boolean { return this.inputInFlight; }
+
   /** 建连 + 推麦克风流；失败自动重连（指数退避，耗尽后 onClose → 降级） */
   start(): void {
     if (this.disposed || this._state === 'connecting' || this._state === 'open') return;
@@ -1043,5 +1045,3 @@ class MicTapProcessor extends AudioWorkletProcessor {
 }
 registerProcessor('mic-tap', MicTapProcessor);
 `;
-
-

@@ -41,6 +41,20 @@ test('VAD stop keeps user floor reserved until final transcript arrives',async()
   assert.equal(h.c.store.getSnapshot().userSpeaking,false);
  }finally{h.c.dispose()}
 });
+test('completed transcripts remain buffered while another audio transcription is pending',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});
+  let pending=true;
+   (h.c as unknown as {router:{ear:{isInputInFlight:()=>boolean},dispose:()=>void}}).router={ear:{isInputInFlight:()=>pending},dispose(){}};
+  h.events.onUserTranscript({text:'第一段完整经历',isFinal:true,utteranceId:'seg-1'});
+  assert.equal(h.c.store.getSnapshot().messages.filter(m=>m.senderId==='user').length,0);
+  pending=false;
+  h.events.onUserTranscript({text:'第二段负责实验验证',isFinal:true,utteranceId:'seg-2'});
+  const messages=h.c.store.getSnapshot().messages.filter(m=>m.senderId==='user');
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].content,'第一段完整经历 第二段负责实验验证');
+ }finally{h.c.dispose()}
+});
 test('muted or disposed realtime input cannot add a late user utterance',async()=>{
  const h=liveController(); await h.c.initRealtime();h.c.store.set({micOn:false});
  h.events.onUserTranscript({text:'静音中的旧结果',isFinal:true});

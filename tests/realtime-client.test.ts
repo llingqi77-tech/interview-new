@@ -433,14 +433,17 @@ test('上游 error 事件：response.cancel 噪音吞掉；不可恢复错误上
   h.client.dispose();
 });
 
-test('ear streams revised input text and deduplicates final utterance ids',async()=>{
+test('ear streams revised input text, tracks pending transcripts, and deduplicates final ids',async()=>{
  const h=await makeClient({channel:'ear'});
  h.client.start();h.sockets[0].open();
  const ws=h.sockets[0];
+ ws.emit({type:'input_audio_buffer.speech_started',item_id:'u1'});
+ ws.emit({type:'input_audio_buffer.speech_stopped',item_id:'u1'});
  ws.emit({type:'conversation.item.input_audio_transcription.delta',item_id:'u1',delta:'我建议'});
  ws.emit({type:'conversation.item.input_audio_transcription.delta',item_id:'u1',delta:'会员预约'});
  assert.ok(h.events.log.includes('transcript:我建议会员预约:false'));
  ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'u1',transcript:'我建议会员预约'});
+ assert.match(h.events.log.at(-1)!,/transcript:我建议会员预约:true/);
  ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'u1',transcript:'我建议会员预约'});
  assert.equal(h.events.log.filter(x=>x==='transcript:我建议会员预约:true').length,1);
  h.client.dispose();
