@@ -3,6 +3,7 @@ import type { InterviewFormat, InterviewerCard, JobFamily, LgdTopicType, RoleCar
 import { LGD_TOPIC_TYPES } from '../types';
 import { pickTopic } from '../data/topicBank';
 import { INTERVIEWERS, inferJobFamily, matchInterviewers } from '../data/interviewers';
+import { withCandidateIntroductionPresets } from '../data/candidateIntroductions';
 import { generateCandidates } from '../data/roleCards';
 import { validateSetup } from '../engine/setupValidation';
 
@@ -38,7 +39,7 @@ const SetupForm: React.FC<SetupFormProps> = ({ onStart, initialFormat = 'lgd' })
 
   const jobFamily = useMemo(() => inferJobFamily(jobTitle), [jobTitle]);
   const candidates = useMemo(
-    () => (company && jobTitle ? generateCandidates({ company, jobTitle, seed: candidateSeed }) : []),
+    () => (company && jobTitle ? withCandidateIntroductionPresets(generateCandidates({ company, jobTitle, seed: candidateSeed })) : []),
     [company, jobTitle, candidateSeed]
   );
 

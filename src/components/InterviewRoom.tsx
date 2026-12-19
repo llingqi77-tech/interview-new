@@ -196,6 +196,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
     onSkipReading,
   } = props;
   const opening = phase.opening ?? null;
+  const ownIntroduction = phase.id === 'INTRO' && opening?.isUser;
   const locked = transcribing || phase.id === 'OPENING' || (opening && !opening.isUser && !opening.allDone);
   const interrupting = Boolean(speakingId || thinking || streaming || speakingRight.canBargeIn);
   const [draft, setDraft] = React.useState('');
@@ -361,7 +362,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
 
 
           <div className="room-speaking text-xs text-muted" data-testid="speaking-right" data-kind={speakingRight.kind}>
-            {voiceConnecting ? '正在连接实时语音…' : transcribing ? '正在转写…' : listening ? (continuousVoice ? '麦克风已开启，说完停顿后自动发送，可直接插话' : '正在录音，点击结束发言后提交') :
+            {voiceConnecting ? '正在连接实时语音…' : transcribing ? '正在转写…' : listening ? (continuousVoice ? (ownIntroduction ? '自我介绍会持续记录，停顿不会结束；说完请点击结束自我介绍' : '麦克风已开启，说完停顿后自动发送，可直接插话') : '正在录音，点击结束发言后提交') :
               opening && !opening.allDone ? (opening.isUser ? '请你先自我介绍' : `${opening.speakerName} 正在自我介绍`) : speakingRight.label}
           </div>
 
@@ -414,7 +415,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
               }`}
               title={INPUT_MODE_LABELS[inputMode]}
             >
-              {voiceConnecting ? '连接中…' : transcribing ? '转写中…' : listening ? (continuousVoice ? '关闭麦克风' : '结束发言') : interrupting && !locked ? '抢话并发言' : '开始发言'}
+              {voiceConnecting ? '连接中…' : transcribing ? '转写中…' : listening ? (continuousVoice ? (ownIntroduction ? '结束自我介绍' : '关闭麦克风') : '结束发言') : interrupting && !locked ? '抢话并发言' : '开始发言'}
             </button>}
             <button
               type="button"

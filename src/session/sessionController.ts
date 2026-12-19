@@ -1,4 +1,5 @@
 import type { GameEvent, InterviewFormat, Message, PhaseId, RoleCard, SimulationState, VisualFeatureRow } from '../types.ts';
+import { CANDIDATE_INTRODUCTIONS } from '../data/candidateIntroductions.ts';
 import { USER_INFO } from '../data/userInfo.ts';
 import {
   tickPhase,
@@ -163,6 +164,7 @@ export class SessionController {
   private discussionStartedAt = 0;
   private summaryTurnGranted = false;
   private inputLostOnReconnect = false;
+  private introDeadlineAttempted = false;
   private groupQaAnswers = 0;
   private groupQaQuestionReady = false;
   /** 开场白是否已播报 */
@@ -536,8 +538,23 @@ export class SessionController {
   async toggleRecording(): Promise<void> {
     if (this.finished || this.disposed || this.snap.transcribing || this.snap.realtimeStatus === 'connecting') return;
     if (this.snap.micOn && this.realtime) {
-      this.store.set({micOn:false, userSpeaking:false, recordingHint:''});
+      const intro = this.format === 'lgd' &&
+        currentPhase(this.phaseRef,this.format,this.phaseConfig).id === 'INTRO' &&
+        currentOpeningSpeaker(this.phaseRef,this.phaseConfig,this.format) === 'user';
+      const ear = this.realtime;
+      this.store.set({transcribing:true});
+      const completed = typeof ear.finishInput === 'function' ? await ear.finishInput() : true;
+      if (this.disposed || this.finished) return;
+      this.store.set({transcribing:false});
+      if (!completed) {
+        if (intro) this.introDeadlineAttempted = true;
+        this.store.set({userSpeaking:false,recordingHint:'最后一段尚未识别完成，请重试结束发言或补充文字。'});
+        this.syncRealtimeInput();
+        return;
+      }
+      this.store.set({micOn:intro, userSpeaking:false, recordingHint:''});
       this.clearRealtimeFinalTimer();
+      if (intro) this.advancePhaseClock(Date.now(),true);
       this.syncRealtimeInput();
       this.scheduleNextTurn();
       return;
@@ -616,12 +633,21 @@ export class SessionController {
     const now = Date.now();
     const before = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     if (this.snap.transcribing) return;
+    if (this.snap.realtimeStatus === 'connecting' && this.snap.micOn && this.realtime) return;
     this.syncRealtimeInput();
     if (this.snap.micOn && !this.isRealtimeActive()) {
       const limit = before.id === 'INTRO'
         ? this.phaseRef.openingStartedAt + INTRO_TURN_MS
         : this.phaseRef.phaseStartedAt + before.durationMs;
       if (now >= limit) void this.toggleRecording();
+      return;
+    }
+    if (before.id === 'INTRO' && currentOpeningSpeaker(this.phaseRef,this.phaseConfig,this.format) === 'user' &&
+        this.snap.micOn && this.realtime && now >= this.phaseRef.openingStartedAt + INTRO_TURN_MS) {
+      if (!this.introDeadlineAttempted) {
+        this.introDeadlineAttempted = true;
+        void this.toggleRecording();
+      }
       return;
     }
     // A deadline must not discard the user's last sentence while ASR is finalizing.
@@ -791,6 +817,10 @@ export class SessionController {
     this.scheduled = null;
     if (this.finished || this.disposed) return;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (this.snap.realtimeStatus === 'connecting' && this.snap.micOn) {
+      this.scheduleNextTurn(AI_PLAYING_RETRY_MS);
+      return;
+    }
     if (this.format === 'lgd' && phase.id === 'GROUP_QA') {
       if (!this.groupQaQuestionReady && this.generating.size === 0 && !this.snap.userSpeaking)
         void this.triggerAITurn(HOST_CARD,{speakerKind:'host',force:true});
@@ -894,6 +924,8 @@ export class SessionController {
   }
 
   private introduction(card: RoleCard): string | null {
+    const preset = CANDIDATE_INTRODUCTIONS.find(p => p.name === card.name);
+    if (preset) return preset.text;
     const bg = card.background;
     if (!bg) return null;
     return `大家好，我是${card.name}，来自${bg.school}${bg.major}专业。我的实习经历是${bg.internship}。`;
@@ -917,6 +949,7 @@ export class SessionController {
 
   private canStartAiTurn(card: RoleCard, force?: boolean): boolean {
     if (this.finished || this.disposed || !card?.id) return false;
+    if (this.snap.realtimeStatus === 'connecting' && this.snap.micOn) return false;
     if ((this.snap.micOn && !this.isRealtimeActive()) || this.snap.userSpeaking || this.snap.transcribing || this.generating.has(card.id)) return false;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     return phase.allowSpeech || Boolean(force);
@@ -1125,7 +1158,7 @@ export class SessionController {
       return;
     }
     if (this.format === 'lgd' && currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'INTRO') {
-      if (currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user') {
+      if ((source === 'text' || !this.isRealtimeActive()) && currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user') {
         this.advancePhaseClock(sentAt, true);
       }
       return;
@@ -1189,19 +1222,30 @@ export class SessionController {
       earEvents: {
         onReady: () => {
           if (this.disposed || generation !== this.realtimeGeneration) return;
+          const recovered = this.snap.realtimeStatus === 'connecting';
           this.store.set({realtimeStatus:'active',recordingHint:this.inputLostOnReconnect ? '语音已恢复，请重说刚才未提交的句子。' : ''});
           this.inputLostOnReconnect = false;
           this.syncRealtimeInput();
+          if (recovered) this.scheduleNextTurn();
+
         },
         onReconnecting: () => {
           if (this.disposed || this.finished || generation !== this.realtimeGeneration) return;
           this.inputLostOnReconnect = this.inputLostOnReconnect || this.snap.userSpeaking;
+          if (this.realtimeCanListen()) {
+            this.voice?.bargeIn();
+            this.commitInterruptedPlayback?.();
+            this.stopRealtimeSpeech();
+            this.closeSpeakWindow();
+            this.turnEpoch += 1;
+            this.store.set({speakingCharId:null,isGenerating:false});
+          }
           this.clearRealtimeFinalTimer();
           this.store.set({realtimeStatus:'connecting',userSpeaking:false,recordingHint:'语音连接中断，正在重新连接。'});
         },
         onVadStart: () => { if (this.realtimeCanListen()) this.onUserVadStart(); },
         onVadStop: () => { if (this.realtimeCanListen()) this.onUserVadStop(); },
-        onUserTranscript: ({ text, isFinal }) => {
+        onUserTranscript: ({ text, isFinal, speechActive }) => {
           if (this.disposed || this.finished || generation !== this.realtimeGeneration || !this.realtimeCanListen()) return;
           if (!isFinal) { this.store.set({recordingHint:text,userSpeaking:true}); return; }
           this.clearRealtimeFinalTimer();
@@ -1214,6 +1258,7 @@ export class SessionController {
               vad_to_final_ms: this.userVadStartedAt ? Date.now() - this.userVadStartedAt : null,
             });
             this.sendUserSpeech(text);
+            if (speechActive) this.store.set({userSpeaking:true});
           }
         },
         onError: (error) => {

@@ -409,26 +409,16 @@ test('初始建连失败：有备用 WS 地址时先换端口重试，成功后�
 });
 
 test('握手超时：代理挂住 upgrade 时主动断开，切备用地址', async () => {
-  const fallback = 'wss://backup.example/api/realtime?token=t.token.sig';
-  const h = await makeClient({ handshakeTimeoutMs: 20, initialRetryDelaysMs: [1], wsFallbackUrl: fallback });
-  h.client.start();
-  assert.equal(h.sockets.length, 1);
-  assert.equal(h.sockets[0].closed, false);
-
-  // 不 open：模拟中间盒接受 TCP 却永远不完成 upgrade
-  await sleep(40);
-  assert.equal(h.sockets[0].closed, true, '握手超时必须主动关闭，否则会话永远卡在 connecting');
-
-  // 浏览器里 close() 会触发 onclose；MockWs 不自动触发，这里手动补上
-  h.sockets[0].drop();
-  await sleep(20);
-  assert.equal(h.sockets.length, 2, '超时后应切到备用地址');
-  assert.equal(h.urls[1], fallback);
-
-  h.sockets[1].open();
-  await sleep(5);
-  assert.equal(h.client.state, 'open');
-  h.client.dispose();
+ const fallback='wss://backup.example/api/realtime?token=t.token.sig';
+ const h=await makeClient({handshakeTimeoutMs:100,initialRetryDelaysMs:[1],wsFallbackUrl:fallback});
+ try {
+  h.client.start();await sleep(125);
+  assert.equal(h.sockets[0].closed,true);
+  assert.equal(h.sockets.length,2,'timeout must recover even when close never arrives');
+  assert.equal(h.urls[1],fallback);
+  h.sockets[1].open();await sleep(1);
+  assert.equal(h.client.state,'open');
+ }finally{h.client.dispose()}
 });
 
 test('上游 error 事件：response.cancel 噪音吞掉；不可恢复错误上抛 onError', async () => {
@@ -570,4 +560,100 @@ test('invalid configured realtime authority keeps the same-origin path',async()=
   const h=await makeClient({fetchFn:async()=>new Response(JSON.stringify({token:'safe',model:'step-audio-2-mini',ws_url}))});
   try{h.client.start();assert.equal(h.urls[0],'/api/realtime?token=safe')}finally{h.client.dispose()}
  }
+});
+
+test('a websocket upgrade without session configuration times out and leaves a usable fallback', async () => {
+ const h=await makeClient({handshakeTimeoutMs:20,initialRetryDelaysMs:[]});
+ try {
+  h.client.start();h.sockets[0].open(false);h.sockets[0].emit({type:'session.created'});
+  await sleep(45);
+  assert.equal(h.client.state,'error');
+  assert.ok(h.events.log.includes('close'));
+  assert.equal(h.frames.length,0);
+ } finally {h.client.dispose()}
+});
+test('muted reconnection becomes ready without reopening the microphone', async () => {
+ let ready=0;
+ const h=await makeClient({channel:'ear',reconnectDelaysMs:[1],events:{
+  onVadStart(){},onVadStop(){},onUserTranscript(){},onError(){},onClose(){},onReady(){ready++}
+ }});
+ try {
+  h.client.start();h.sockets[0].open();await sleep(1);h.client.setMuted(true);
+  h.sockets[0].drop();await sleep(15);h.sockets[1].open();await sleep(1);
+  assert.equal(ready,2,'configured muted input must release the reconnecting UI');
+  assert.equal(h.frames.filter(x=>x==='__mic_started__').length,1);
+ } finally {h.client.dispose()}
+});
+test('created-only reconnects cannot reset the recovery budget forever', async () => {
+ const h=await makeClient({handshakeTimeoutMs:20,reconnectDelaysMs:[1]});
+ try {
+  h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(15);
+  h.sockets[1].open(false);h.sockets[1].emit({type:'session.created'});await sleep(45);
+  assert.equal(h.sockets.length,2);assert.equal(h.client.state,'error');
+  assert.ok(h.events.log.includes('close'));
+ } finally {h.client.dispose()}
+});
+test('finishing server VAD input drains with silence and never sends an unsupported commit', async () => {
+ const h=await makeClient({channel:'ear'});
+ try {
+  h.client.start();h.sockets[0].open();await sleep(1);
+  h.sockets[0].emit({type:'input_audio_buffer.speech_started'});
+  const finishing=h.client.finishInput();
+  assert.ok(!h.sockets[0].sentJson().some(x=>x.type==='input_audio_buffer.commit'));
+  const tail=h.sockets[0].sentJson().find(x=>x.type==='input_audio_buffer.append');
+  assert.ok(tail,'server VAD must receive the silent tail after hardware capture stops');
+  assert.equal(Buffer.from(String(tail.audio),'base64').byteLength,4800);
+  h.sockets[0].emit({type:'input_audio_buffer.speech_stopped',item_id:'last'});
+  h.sockets[0].emit({type:'conversation.item.input_audio_transcription.completed',item_id:'last',transcript:'最后一句不能丢失'});
+  assert.equal(await finishing,true);
+  assert.ok(h.events.log.includes('transcript:最后一句不能丢失:true'));
+ } finally {h.client.dispose()}
+});
+
+test('an unresponsive microphone cannot leave the input permanently connecting',async()=>{
+ const h=await makeClient({micTimeoutMs:20,micFactory:()=>new Promise(()=>{})});
+ try {
+  h.client.start();h.sockets[0].open();await sleep(45);
+  assert.equal(h.client.state,'error');assert.ok(h.events.log.includes('error:REALTIME_MIC_TIMEOUT'));
+  assert.ok(h.events.log.includes('close'));
+ }finally{h.client.dispose()}
+});
+test('a pending microphone from the previous socket cannot block or feed the new connection',async()=>{
+ let calls=0,finishOld!: (h:{stop():void})=>void,oldStopped=0;
+ let oldFrame!:(b:string)=>void;
+ const h=await makeClient({reconnectDelaysMs:[1],micFactory:(onFrame:(b:string)=>void)=>{
+  calls++;if(calls===1){oldFrame=onFrame;return new Promise(r=>{finishOld=r})}
+  return Promise.resolve({stop(){}});
+ }});
+ try {
+  h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(15);h.sockets[1].open();await sleep(1);
+  assert.equal(calls,2);
+  oldFrame('AAAA');assert.equal(h.sockets[1].sentJson().filter(x=>x.type==='input_audio_buffer.append').length,0);
+  finishOld({stop(){oldStopped++}});await sleep(1);assert.equal(oldStopped,1);
+ }finally{h.client.dispose()}
+});
+
+test('an old completed transcript cannot finish a newer in-flight audio segment',async()=>{
+ const h=await makeClient({channel:'ear'});try{
+  h.client.start();h.sockets[0].open();await sleep(1);const ws=h.sockets[0];
+  ws.emit({type:'input_audio_buffer.speech_started',item_id:'a'});
+  ws.emit({type:'input_audio_buffer.speech_stopped',item_id:'a'});
+  ws.emit({type:'input_audio_buffer.speech_started',item_id:'b'});
+  ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'a',transcript:'第一段'});
+  let resolved=false;
+  const finishing=h.client.finishInput().then(ok=>{resolved=true;return ok});
+  await sleep(1);assert.equal(resolved,false);
+  ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'b',transcript:'第二段也不能丢'});
+  assert.equal(await finishing,true);
+ }finally{h.client.dispose()}
+});
+test('an established route failure tries the alternate route with a refreshed token',async()=>{
+ let issued=0;const backup='wss://backup.example/api/realtime?token=old';
+ const h=await makeClient({channel:'ear',reconnectDelaysMs:[1,1],wsFallbackUrl:backup,
+  fetchFn:async()=>new Response(JSON.stringify({token:'fresh-'+(++issued),model:'step-audio-2-mini'}))});
+ try{
+  h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(15);
+  h.sockets[1].drop();await sleep(15);
+  assert.match(h.urls[2],/^wss:\/\/backup.example\/api\/realtime\?token=fresh-3$/);
+ }finally{h.client.dispose()}
 });

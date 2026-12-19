@@ -26,7 +26,7 @@ export interface RealtimeEvents {
   /** 用户开口（已过 400ms 确认窗 + 800ms 冷却）→ 触发打断 */
   onVadStart(): void;
   onVadStop(): void;
-  onUserTranscript(p: { text: string; isFinal: boolean; utteranceId?: string }): void;
+  onUserTranscript(p: { text: string; isFinal: boolean; utteranceId?: string; speechActive?: boolean }): void;
   onError(e: { code: string; message: string }): void;
   /** 连接终结且重连耗尽（或 start 失败）→ 上层降级 push-to-talk */
   onClose(): void;
@@ -38,7 +38,7 @@ export interface RealtimeEvents {
   onPlaybackChange?(speaking: boolean): void;
   /** 连接已 open 且 session.update 已发出（嘴会话用来冲刷排队台词） */
   onOpen?(): void;
-  /** Upstream session and microphone are both ready to accept speech. */
+  /** Session is configured; capture is ready whenever listening is enabled. */
   onReady?(): void;
   onReconnecting?(): void;
 }
@@ -105,6 +105,8 @@ export interface RealtimeClientOptions {
   initialRetryDelaysMs?: number[];
   /** 握手超时（默认 8000ms）；代理挂住 upgrade 时靠它触发备用地址与降级 */
   handshakeTimeoutMs?: number;
+  /** Maximum wait for getUserMedia / AudioContext readiness. */
+  micTimeoutMs?: number;
   now?: () => number;
   /**
    * 全双工回声抑制（应用层 AEC 兜底）。缺省按默认阈值新建一个；
@@ -248,6 +250,14 @@ export class RealtimeClient {
   private readonly playback: RealtimePlayback;
   private muted = false;
   private inputInFlight = false;
+  private inputSpeechActive = false;
+  private inputFinishing = false;
+  private finishResolve: ((ok: boolean) => void) | null = null;
+  private configurationTimer: ReturnType<typeof setTimeout> | null = null;
+  private micGeneration = 0;
+  private micReadyTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingInputs = new Set<string>();
+  private currentSpeechId: string | null = null;
   private upstreamConfigured = false;
   private inputText = new Map<string, string>();
   private completedInputs = new Set<string>();
@@ -316,6 +326,9 @@ export class RealtimeClient {
   /** 停麦克风 + 断连（可再 start） */
   stop(): void {
     this.intentionalClose = true;
+    if (this.configurationTimer) clearTimeout(this.configurationTimer);
+    this.configurationTimer = null;
+    this.finishResolve?.(false);
     this.cancelPending = false;
     this.clearVadConfirm();
     if (this.reconnectTimer) {
@@ -353,9 +366,63 @@ export class RealtimeClient {
     this.muted = muted;
     if (discard && this.ws?.readyState === 1) {
       this._state = 'connecting';
-      this.ws.close();
+      this.closeForRecovery('unfinished input muted');
     }
     if (!muted && this.everOpened) void this.startMic();
+  }
+
+  /** Stop capture, drain server VAD with silence and await the final transcript before muting. */
+  async finishInput(): Promise<boolean> {
+    if (this.inputFinishing) return false;
+    this.inputFinishing = true;
+    this.stopMic();
+    try {
+      if (!this.inputInFlight) return true;
+      if (!this.upstreamConfigured || this._state !== 'open') return false;
+      return await new Promise<boolean>(resolve => {
+        const socket = this.ws;
+        const silenceMs = this.opts.silenceDurationMs ?? 100;
+        let tailTimer: ReturnType<typeof setInterval> | null = null;
+        let settled = false;
+        const timer = setTimeout(() => finish(false), silenceMs + 12000);
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (tailTimer) clearInterval(tailTimer);
+          this.finishResolve = null;
+          resolve(ok);
+        };
+        this.finishResolve = finish;
+        if (this.inputSpeechActive) {
+          // The live provider rejects input_audio_buffer.commit in server_vad mode.
+          // Continue the PCM timeline with real-time silence after stopping hardware,
+          // so VAD closes the utterance naturally without dropping its last words.
+          const silence = int16ArrayToBase64(new Int16Array(REALTIME_INPUT_SAMPLE_RATE / 10));
+          let sentMs = 0;
+          const tail = () => {
+            if (settled) return;
+            if (this.ws !== socket || this._state !== 'open') { finish(false); return; }
+            if (!this.inputSpeechActive || sentMs >= silenceMs + 500) {
+              if (tailTimer) clearInterval(tailTimer);
+              return;
+            }
+            this.sendJson({type:'input_audio_buffer.append',audio:silence});
+            sentMs += 100;
+          };
+          tailTimer = setInterval(tail,100);
+          tail();
+        }
+      });
+    } finally { this.inputFinishing = false; }
+  }
+
+  private closeForRecovery(reason: string): void {
+    const socket = this.ws;
+    try { socket?.close(); } catch { /* local timeout must still settle */ }
+    // close can remain pending on a half-open network. Settle this attempt locally;
+    // a later browser close is ignored by the per-socket guard.
+    socket?.onclose?.({code:1006, reason});
   }
 
   setSilenceDuration(ms: number): void {
@@ -438,28 +505,28 @@ export class RealtimeClient {
   private connect(url: string = this.currentUrl): void {
     this.upstreamConfigured = false;
     this.inputInFlight = false;
+    this.inputSpeechActive = false;
+    this.currentSpeechId = null;
+    this.pendingInputs.clear();
     this.currentUrl = url;
     this.connectStartedAt = Date.now();
     this._state = 'connecting';
     const ws = (this.opts.wsFactory ?? ((target: string) => new WebSocket(target) as unknown as WsLike))(url);
     this.ws = ws;
+    let closed = false;
 
     // 握手超时：代理 / 中间盒可能接受 TCP 却永远不完成 upgrade，浏览器不会自己超时。
     // 到点主动 close，走正常的 onclose → 备用地址 → 降级链路。
     const handshakeTimer = setTimeout(() => {
-      if (this.ws === ws && this._state === 'connecting') {
-        try {
-          ws.close();
-        } catch {
-          // 忽略
-        }
+      if (this.ws === ws && !this.upstreamConfigured && !closed) {
+        this.closeForRecovery('session configuration timeout');
       }
     }, this.opts.handshakeTimeoutMs);
+    this.configurationTimer = handshakeTimer;
 
     ws.onopen = () => {
-      clearTimeout(handshakeTimer);
       // 旧连接迟到的 open 不得接管当前会话（stop→start 后两个 socket 会短暂并存）
-      if (this.ws !== ws || this.disposed || this.intentionalClose) {
+      if (this.ws !== ws || closed || this.disposed || this.intentionalClose) {
         try {
           ws.close();
         } catch {
@@ -494,14 +561,21 @@ export class RealtimeClient {
     };
 
     ws.onmessage = (ev) => {
-      if (this.ws !== ws || this._state !== 'open') return;
+      if (this.ws !== ws || closed || this._state !== 'open') return;
       this.handleMessage(ev.data);
     };
 
     ws.onclose = (ev) => {
       clearTimeout(handshakeTimer);
       // 旧连接迟到的 close 不得停掉新连接的麦克风，也不得再触发一次重连
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || closed) return;
+      closed = true;
+      this.upstreamConfigured = false;
+      this.finishResolve?.(false);
+      console.warn('[voice-metrics] realtime_connection_closed', {
+        code: ev?.code ?? null, reason: ev?.reason?.slice(0, 100) ?? '',
+        configured: this.everOpened, retry: this.reconnectAttempt,
+      });
       this.stopMic();
       this.clearVadConfirm();
       if (this.intentionalClose || this.disposed) {
@@ -581,10 +655,18 @@ export class RealtimeClient {
     switch (msg.type) {
       case 'input_audio_buffer.speech_started':
         // 嘴会话不听麦克风，误触发的 VAD 不能取消正在播的台词
-        if (this.channel !== 'mouth' && !this.muted) {this.inputInFlight = true;this.handleVadStart();}
+        if (this.channel !== 'mouth' && !this.muted) {
+          this.inputInFlight = true;
+          this.inputSpeechActive = true;
+          this.currentSpeechId = String(msg.item_id ?? 'current');
+          this.pendingInputs.add(this.currentSpeechId);
+          this.handleVadStart();
+        }
         break;
       case 'input_audio_buffer.speech_stopped':
         // Input must finish before cancelling the separately created automatic response.
+        this.inputSpeechActive = false;
+        this.currentSpeechId = null;
         if (!this.muted) this.handleVadStop();
         break;
       case 'response.created':
@@ -599,6 +681,11 @@ export class RealtimeClient {
         this.inputInFlight = true;
         const id = String(msg.item_id ?? 'current');
         if (this.completedInputs.has(id)) break;
+        if (id !== 'current') {
+          this.pendingInputs.delete('current');
+          if (this.currentSpeechId === 'current') this.currentSpeechId = id;
+        }
+        this.pendingInputs.add(id);
         const text = typeof msg.transcript === 'string' ? msg.transcript
           : (this.inputText.get(id) ?? '') + (msg.delta ?? '');
         this.inputText.set(id, text);
@@ -606,7 +693,6 @@ export class RealtimeClient {
         break;
       }
       case 'conversation.item.input_audio_transcription.completed': {
-        this.inputInFlight = false;
         if (this.muted) break;
         const id = typeof msg.item_id === 'string' ? msg.item_id : undefined;
         if (id && this.completedInputs.has(id)) break;
@@ -615,9 +701,17 @@ export class RealtimeClient {
           if (this.completedInputs.size > 256) this.completedInputs.delete(this.completedInputs.values().next().value!);
         }
         const text = typeof msg.transcript === 'string' ? msg.transcript : '';
+        this.pendingInputs.delete(id ?? 'current');
+        this.pendingInputs.delete('current');
+        if (this.currentSpeechId === (id ?? 'current') || this.currentSpeechId === 'current') {
+          this.inputSpeechActive = false;
+          this.currentSpeechId = null;
+        }
+        this.inputInFlight = this.inputSpeechActive || this.pendingInputs.size > 0;
         this.inputText.delete(id ?? 'current');
         if (text.trim()) this.transientErrorRetries = 0;
-        this.events.onUserTranscript({ text, isFinal:true, utteranceId:id });
+        this.events.onUserTranscript({ text, isFinal:true, utteranceId:id, speechActive:this.inputSpeechActive });
+        if (!this.inputInFlight) this.finishResolve?.(Boolean(text.trim()));
         break;
       }
       case 'response.audio.delta':
@@ -648,17 +742,21 @@ export class RealtimeClient {
         if (!this.playback.playing) this.events.onPlaybackChange?.(false);
         break;
       case 'session.created':
+        console.info('[voice-metrics] realtime_session_created_ms', {ms:Date.now()-this.connectStartedAt,channel:this.channel});
+        break;
       case 'session.updated':
-        // 上游确认会话才算真正建连成功：代理先回 101 再 429 时不能清零退避计数，
-        // 否则每轮 500ms 重连永不耗尽，耳会话永远不会走降级。
+        if (this.configurationTimer) clearTimeout(this.configurationTimer);
+        this.configurationTimer = null;
         this.everOpened = true;
-        if (msg.type === 'session.created') {
-          console.info('[voice-metrics] realtime_session_ready_ms', { ms: Date.now() - this.connectStartedAt, channel: this.channel });
-        }
         this.reconnectAttempt = 0;
         this.initialAttempt = 0;
-        if (msg.type === 'session.updated') this.upstreamConfigured = true;
-        if (this.channel !== 'mouth' && this.upstreamConfigured) void this.startMic();
+        this.upstreamConfigured = true;
+        // A configured connection is usable even during reading/AI introduction.
+        // Waiting for a muted microphone to start would leave the UI reconnecting forever.
+        if (this.channel !== 'mouth') {
+          if (this.muted) this.events.onReady?.();
+          else void this.startMic();
+        }
         break;
       case 'error': {
         const code = msg.error?.type ?? 'REALTIME_ERROR';
@@ -671,7 +769,7 @@ export class RealtimeClient {
           this._state = 'connecting';
           this.stopMic();
           this.clearVadConfirm();
-          this.ws?.close();
+          this.closeForRecovery('provider server_error');
           return;
         }
         this.events.onError({ code, message: msg.error?.message ?? '上游错误' });
@@ -685,6 +783,13 @@ export class RealtimeClient {
 
   private async reconnectWithCredential(previous: WsLike): Promise<void> {
     let url = this.currentUrl;
+    if (this.reconnectAttempt > 1 && this.opts.fallbackUrl) {
+      const endpoint = (raw: string) => {
+        const parsed = new URL(raw,'https://realtime.invalid');
+        return parsed.origin + parsed.pathname;
+      };
+      url = endpoint(url) === endpoint(this.opts.fallbackUrl) ? this.opts.url : this.opts.fallbackUrl;
+    }
     try { url = await this.opts.refreshUrl?.(url) ?? url; }
     catch { /* Bounded reconnect still handles a temporarily unavailable token endpoint. */ }
     if (this.ws === previous && !this.disposed && !this.intentionalClose) this.connect(url);
@@ -737,12 +842,20 @@ export class RealtimeClient {
   }
 
   private async startMic(): Promise<void> {
-    if (!this.upstreamConfigured || this.muted || this.mic || this.disposed || this.micStarting || this._state !== 'open') return;
+    if (!this.upstreamConfigured || this.muted || this.mic || this.inputFinishing || this.disposed || this.micStarting || this._state !== 'open') return;
     this.micStarting = true;
+    const generation = this.micGeneration;
+    this.micReadyTimer = setTimeout(() => {
+      if (generation !== this.micGeneration || !this.micStarting) return;
+      this.stopMic();
+      this._state = 'error';
+      this.events.onError({code:'REALTIME_MIC_TIMEOUT',message:'麦克风启动超时，请重新点击发言并检查权限。'});
+      this.events.onClose();
+    }, this.opts.micTimeoutMs ?? 8000);
     try {
       const micFactory = this.opts.micFactory ?? defaultMicFactory;
       const handle = await micFactory((pcm16Base64, pcm16) => {
-        if (this.muted || this._state !== 'open') return;
+        if (generation !== this.micGeneration || this.muted || this.inputFinishing || !this.upstreamConfigured || this._state !== 'open') return;
         // 全双工回声抑制：AI 正在出声时，麦克风收到的基本是自己的声音。
         // 残余回声一旦上行，server_vad 会判成用户开口 → response.cancel → AI 打断自己。
         // 判决为回声就整帧丢弃（服务端看到的是静音），真抢话（双讲）照旧放行。
@@ -754,7 +867,7 @@ export class RealtimeClient {
       this.micEchoCancellation = handle.echoCancellation ?? null;
       // await 期间可能已 dispose()/stop()/重连出第二条管线：
       // 先完成者保留；后来者必须停掉，否则两条 onFrame 同时上行、旧 handle 泄漏。
-      if (this.muted || this.mic || this.disposed || this.intentionalClose || this._state !== 'open') {
+      if (generation !== this.micGeneration || this.muted || this.mic || this.disposed || this.intentionalClose || this._state !== 'open') {
         try {
           handle.stop();
         } catch {
@@ -765,6 +878,7 @@ export class RealtimeClient {
       this.mic = handle;
       this.events.onReady?.();
     } catch (err) {
+      if (generation !== this.micGeneration || this.disposed || this.intentionalClose) return;
       this._state = 'error';
       this.events.onError({
         code: 'REALTIME_MIC_FAILED',
@@ -772,11 +886,19 @@ export class RealtimeClient {
       });
       this.events.onClose();
     } finally {
-      this.micStarting = false;
+      if (generation === this.micGeneration) {
+        if (this.micReadyTimer) clearTimeout(this.micReadyTimer);
+        this.micReadyTimer = null;
+        this.micStarting = false;
+      }
     }
   }
 
   private stopMic(): void {
+    if (this.micReadyTimer) clearTimeout(this.micReadyTimer);
+    this.micReadyTimer = null;
+    this.micGeneration += 1;
+    this.micStarting = false;
     if (this.mic) {
       try {
         this.mic.stop();

@@ -7,6 +7,7 @@ import {wav,sseAudio} from './live-audio.mjs';
 import {SessionController} from '../src/session/sessionController.ts';
 import {RealtimeClient} from '../src/services/realtimeClient.ts';
 import {VoiceService} from '../src/services/voiceService.ts';
+import {withCandidateIntroductionPresets,CANDIDATE_INTRODUCTIONS} from '../src/data/candidateIntroductions.ts';
 import {generateCandidates} from '../src/data/roleCards.ts';
 import {createSession,saveReport,updateSessionStatus} from '../src/api.ts';
 import {generateAIReply,generateInterviewReport} from '../src/services/geminiService.ts';
@@ -29,7 +30,8 @@ globalThis.fetch=async(url,opts={})=>{
 globalThis.window={location:new URL(base),isSecureContext:true};
 const out='artifacts/live-natural-voice';mkdirSync(out,{recursive:true});
 const routes=new Set();
-function liveSocket(url){const target=new URL(url,base);const route=target.origin+target.pathname;routes.add(route);console.log("[LIVE-ROUTE]",route);return new WebSocket(target)}
+let liveEarSocket=null;
+function liveSocket(url){const target=new URL(url,base);const route=target.origin+target.pathname;routes.add(route);console.log("[LIVE-ROUTE]",route);liveEarSocket=new WebSocket(target);return liveEarSocket}
 let activeSpeech=0;
 let audioIndex=0,playing=0,frameReceiver=null,frames=[],finals=[],realtimeErrors=[],ttsVoices=new Set(),replyCount=0,reconnectCount=0,audioAttempts=0,replyStreamChunks=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -119,9 +121,10 @@ if(process.env.LIVE_ASR_ONLY==='1'){
  finally{client.dispose();clearInterval(tick)}
  process.exit(0);
 }
-const userTexts=["大家好，我叫张三，主要负责用户研究和实验设计。", "建议先对齐续费目标，聚焦经常追剧的会员用户，选择剧集更新预约提醒。", "我补充一下，我们应该在同一部剧内随机分组，避免热门剧影响结果。", "我愿意代表小组汇报，关注净续费率，同时观察退款和投诉。", "我们选择剧集更新预约提醒，面向经常追剧的会员，在同一部剧内随机分组，对比净续费率，退款率和投诉率作为护栏。谢谢。", "为了控制热门剧的偏差，我们会按同一部剧分层随机，观察四周，预先约定最小样本量。", "如果置信区间包含零，我们就继续收集样本，不宣布功能有效，也不立即全量发布。"];
+const longIntroduction='我在第一段实习中负责用户访谈、整理反馈和实验设计，协助团队提出改版方案并跟进上线。在第二个项目中，我通过对照实验验证效果，复盘留存率与投诉数据。我擅长梳理问题和推动执行，希望今天能认真倾听不同观点，帮助小组形成可落地的结论。谢谢大家。';
+const userTexts=[longIntroduction,"大家好，我叫张三，主要负责用户研究和实验设计。", "建议先对齐续费目标，聚焦经常追剧的会员用户，选择剧集更新预约提醒。", "我补充一下，我们应该在同一部剧内随机分组，避免热门剧影响结果。", "我愿意代表小组汇报，关注净续费率，同时观察退款和投诉。", "我们选择剧集更新预约提醒，面向经常追剧的会员，在同一部剧内随机分组，对比净续费率，退款率和投诉率作为护栏。谢谢。", "为了控制热门剧的偏差，我们会按同一部剧分层随机，观察四周，预先约定最小样本量。", "如果置信区间包含零，我们就继续收集样本，不宣布功能有效，也不立即全量发布。"];
 for(const text of userTexts){clipCache.set(text,await synthesize(text));console.log('[prepared-human-audio]',clipCache.size)}
-const roles=generateCandidates({company:'真实语音自动验收',jobTitle:'产品经理',seed:20261105});
+const roles=withCandidateIntroductionPresets(generateCandidates({company:'真实语音自动验收',jobTitle:'产品经理',seed:20261105}));
 const topic='某视频平台希望提高会员续费率。请设计一个会员功能和验证方案，并明确目标用户、核心指标和风险护栏。';
 const session=await createSession({company:'真实语音自动验收',jobTitle:'产品经理',topic,roles:roles.map(r=>r.id),format:'lgd',voiceEnabled:true,cameraEnabled:false});
 assert.ok(session?.id,'persistent backend session');
@@ -147,7 +150,27 @@ try{
  await wait(()=>activeSpeech===0&&playing===0,'host invitation finished',45000);await sleep(350);
  await controller.toggleRecording();await wait(()=>controller.store.getSnapshot().realtimeStatus==='active','realtime ready',40000);
  await say('大家好，我叫张三，主要负责用户研究和实验设计。');
+ assert.equal(controller.store.getSnapshot().phase.openingIndex,0,'a pause must not finish the personal introduction');
+ const introBefore=finals.length;
+ const longIntroSeconds=await userClip(longIntroduction);audioAttempts++;
+ assert.ok(longIntroSeconds>=20,'long self introduction needs at least twenty seconds of actual speech');
+ await wait(()=>frames.length===0,'complete long microphone audio',70000);
+ await sleep(150);
+ await controller.toggleRecording();
+ assert.ok(finals.length>introBefore,'finish button waits for the last real ASR segment');
+ assert.ok(transcriptCoverage(longIntroduction,finals.at(-1))>=0.85,'long introduction must be recognized in full');
+ assert.equal(controller.store.getSnapshot().phase.openingIndex,1,'only explicit completion hands the turn to AI');
+ await wait(()=>playing>0,'first candidate introduction audio',45000);
+ const reconnectBefore=reconnectCount;
+ liveEarSocket.terminate();
+ await wait(()=>reconnectCount>reconnectBefore,'forced transport interruption noticed',5000);
+ await wait(()=>controller.store.getSnapshot().realtimeStatus==='active','muted connection recovery',40000);
+ assert.equal(frameReceiver,null,'AI introduction must not capture the user microphone');
+ console.log('[RELIABILITY-PASS]',JSON.stringify({longIntroSeconds,coverage:transcriptCoverage(longIntroduction,finals.at(-1)),mutedReconnect:true}));
  await wait(()=>controller.store.getSnapshot().phase.phaseIndex===3,'free discussion',180000);
+ for(const preset of CANDIDATE_INTRODUCTIONS){
+  assert.ok(controller.store.getSnapshot().messages.some(m=>m.senderName===preset.name&&m.content===preset.text),'approved candidate introduction: '+preset.name);
+ }
  await wait(()=>activeSpeech===0&&playing===0,'discussion announcement finished',45000);await sleep(350);
  await say('建议先对齐续费目标，聚焦经常追剧的会员用户，选择剧集更新预约提醒。');
  const candidate=controller.triggerAITurn(roles[0],{speakerKind:'candidate',force:true});
@@ -168,9 +191,9 @@ try{
  assert.equal(controller.store.getSnapshot().degraded,false,'no scripted LLM fallback');
  assert.ok(replyCount>=5,'real LLM dialogue');
  assert.ok(replyStreamChunks>0,'production streaming LLM callback must receive chunks');
- assert.equal(finals.length,7,'all seven real audio turns transcribed');
- assert.equal(finished.messages.filter(m=>m.senderId==='user').length,7);
- const thirdUser=finished.messages.filter(m=>m.senderId==='user')[2];
+ assert.equal(finals.length,8,'all eight real audio segments transcribed');
+ assert.equal(finished.messages.filter(m=>m.senderId==='user').length,8);
+ const thirdUser=finished.messages.filter(m=>m.senderId==='user')[3];
  const prefix=finished.messages[finished.messages.indexOf(thirdUser)-1];
  assert.ok(prefix&&prefix.senderId!=='user'&&prefix.content.length>1&&prefix.content.endsWith('…'),'interrupted candidate prefix must precede the user');
  assert.equal(ttsVoices.size,4,'four role voices requested');
@@ -187,7 +210,7 @@ try{
  const persisted=await fetch('/api/message?session_id='+session.id);
  assert.equal(persisted.status,200,'transcript reload');
  const savedMessages=await persisted.json();
- assert.equal(savedMessages.filter(m=>m.speaker_type==='user').length,7,'seven user turns persisted');
+ assert.equal(savedMessages.filter(m=>m.speaker_type==='user').length,8,'eight user audio segments persisted');
  assert.ok(savedMessages.some(m=>m.message===prefix.content),'spoken prefix persisted');
 
  const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,replyStreamChunks,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,reportReloaded:true,transcriptReloaded:true,spokenPrefix:prefix.content,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
