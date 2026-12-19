@@ -365,7 +365,8 @@ test('主持 TTS 未结束时停留开场，结束后才给真人完整60秒', a
 
 test('群面真人提交后依次播放三段资料介绍，播完即进入审题', async t => {
   const { generateCandidates } = await import('../src/data/roleCards.ts');
-  const roles = generateCandidates({company:'公司', jobTitle:'产品经理', seed:42});
+  const { withCandidateIntroductionPresets, CANDIDATE_INTRODUCTIONS } = await import('../src/data/candidateIntroductions.ts');
+  const roles = withCandidateIntroductionPresets(generateCandidates({company:'公司', jobTitle:'产品经理', seed:42}));
   const played: string[] = [];
   const prepared: string[] = [];
   t.mock.method(VoiceService.prototype, 'prepareIntro', (text: string) => { prepared.push(text); });
@@ -380,7 +381,7 @@ test('群面真人提交后依次播放三段资料介绍，播完即进入审�
     c.sendTextMessage('我的自我介绍');
     await sleep(1200);
     assert.deepEqual(played.slice(2,5),prepared);
-    roles.forEach((r,i)=>assert.ok(prepared[i].includes(r.background!.school)));
+    assert.deepEqual(prepared,CANDIDATE_INTRODUCTIONS.map(p=>p.text));
     assert.equal(c.store.getSnapshot().phase.phaseIndex,2);
   } finally { c.dispose(); }
 });

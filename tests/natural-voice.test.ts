@@ -112,6 +112,7 @@ test('complete LGD continuous-input flow reaches a report with eight user uttera
   c.init();c.announceOpening();await wait(()=>c.store.getSnapshot().phase.phaseIndex===1);
   await c.toggleRecording();
   say('大家好我是张三，擅长用户研究。');
+  await c.toggleRecording();
   await wait(()=>c.store.getSnapshot().phase.phaseIndex===3);
   say('先对齐目标用户，再讨论功能。');
   await c.triggerAITurn(ROLE_CARDS[0],{speakerKind:'candidate',force:true});
@@ -206,5 +207,63 @@ test('user barge-in stops output without cancelling the live ASR ear',async()=>{
  const h=liveController();try{
   await h.c.initRealtime();h.c.store.set({micOn:true});h.events.onVadStart();
   assert.equal(h.earStops,0,'output cancellation must never reach the input-only connection');
+ }finally{h.c.dispose()}
+});
+
+test('a short first ASR segment does not end a long self introduction',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.forcePhaseForTest({format:'lgd',phaseIndex:1,phaseStartedAt:Date.now(),openingIndex:0,openingStartedAt:Date.now(),warned:false,wrapped:false,finished:false});
+  h.c.store.set({micOn:true});
+  h.events.onVadStart();h.events.onUserTranscript({text:'先聆听。',isFinal:true,utteranceId:'intro-1'});
+  assert.equal(h.c.store.getSnapshot().phase.openingIndex,0);
+  h.events.onVadStart();h.events.onUserTranscript({text:'大家好，我有两段完整的实习经历。第一段负责用户研究，第二段负责实验设计和项目复盘。',isFinal:true,utteranceId:'intro-2'});
+  assert.equal(h.c.store.getSnapshot().phase.openingIndex,0);
+  assert.deepEqual(h.c.store.getSnapshot().messages.filter(m=>m.senderId==='user').map(m=>m.content),['先聆听。','大家好，我有两段完整的实习经历。第一段负责用户研究，第二段负责实验设计和项目复盘。']);
+  await h.c.toggleRecording();
+  assert.equal(h.c.store.getSnapshot().phase.openingIndex,1);
+ }finally{h.c.dispose()}
+});
+test('a final chunk cannot release the floor while the next audio segment is already speaking',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});
+  h.events.onVadStart();h.events.onVadStop();h.events.onVadStart();
+  h.events.onUserTranscript({text:'上一句的迟到识别',isFinal:true,utteranceId:'old',speechActive:true});
+  assert.equal(h.c.store.getSnapshot().userSpeaking,true);
+ }finally{h.c.dispose()}
+});
+
+test('three supplied candidate introductions are verbatim only in the introduction stage',async(t)=>{
+ const {VoiceService}=await import('../src/services/voiceService.ts');
+ const scripts=[
+  '大家好，我是顾南，来自理工类强校工业工程专业。我有一段为期 6 个月的实习，主要参与流程优化与项目落地工作。在校期间，我参与学科竞赛，擅长数据分析、逻辑拆解，习惯用工程思维梳理问题，注重方案落地，期待和大家交流。',
+  '大家好，我是罗一鸣，211 院校社会学专业。我有一段暑期实习，负责调研、用户访谈和资料整理。在校期间我参与社会调研项目，擅长洞察用户需求、梳理信息，沟通和文本归纳能力较强，愿意倾听不同观点，配合团队推进讨论。',
+  '大家好，我是白露，来自财经类强校工商管理专业。我有一段实习经历，实习转正评估为 A，负责业务协调与数据复盘。在校参与商赛，熟悉基础商业逻辑，擅长统筹分工、对齐目标，做事细心，能够配合团队推进任务。'
+ ];
+ const names=['顾南','罗一鸣','白露'];
+ const roles=ROLE_CARDS.slice(0,3).map((r,i)=>({...r,name:names[i]}));
+ const spoken:string[]=[];let replies=0;
+ t.mock.method(VoiceService.prototype,'init',async()=>({inputMode:'text' as const,outputMode:'text-only' as const,hasMediaDevices:false,hasWebSpeech:false,hasSpeechSynthesis:false,isIOS:false}));
+ t.mock.method(VoiceService.prototype,'speak',async(text)=>{spoken.push(text)});
+ const c=new SessionController(deps({roles,generateReply:async()=>{replies++;return{content:'继续讨论实验方案。',emotion:'neutral',target:null,stepfun_tts_instruction:null}}}));
+ try{
+  c.init();await new Promise(r=>setTimeout(r,0));
+  for(let i=0;i<3;i++){
+   c.forcePhaseForTest({format:'lgd',phaseIndex:1,phaseStartedAt:Date.now(),openingIndex:i+1,openingStartedAt:Date.now(),warned:false,wrapped:false,finished:false});
+   await c.triggerAITurn(roles[i],{speakerKind:'candidate',force:true});
+  }
+  assert.deepEqual(spoken.filter(text=>scripts.includes(text)),scripts);
+  assert.equal(replies,0);
+  c.forcePhaseForTest({format:'lgd',phaseIndex:3,phaseStartedAt:Date.now(),openingIndex:4,openingStartedAt:Date.now(),warned:false,wrapped:false,finished:false});
+  await c.triggerAITurn(roles[0],{speakerKind:'candidate',force:true});
+  assert.equal(replies,1);assert.equal(spoken.at(-1),'继续讨论实验方案。');
+ }finally{c.dispose()}
+});
+
+test('AI candidates cannot take another turn while an enabled microphone is reconnecting',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});
+  h.events.onReconnecting?.();
+  await h.c.triggerAITurn(ROLE_CARDS[0],{speakerKind:'candidate',force:true});
+  assert.equal(h.c.store.getSnapshot().messages.length,0);
  }finally{h.c.dispose()}
 });

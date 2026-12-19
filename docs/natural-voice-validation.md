@@ -24,7 +24,7 @@ main CI 通过后构建并发布镜像。构建任务同时提取该镜像内的
 
 前端单元测试覆盖连续识别、最终稿去重、静音与重连、音色隔离、打断前缀顺序、群面追问及报告规则。Go 测试覆盖四种播报音色、PCM SSE 转发以及取消时释放供应商连接。类型、构建、体积、密钥扫描、PRD 和 Go 测试纳入 CI。
 
-scripts/probe-step-output.mjs 直接用生产短时凭证检查四种 StepFun 音色与逐字播报。scripts/probe-role-voices.mjs 验证正式 HTTP 播报接口并保存 WAV。scripts/live-natural-flow.mjs 使用真实 SessionController、ASR / LLM / 语音输出与持久化接口，模拟麦克风输入与按真实时长运行的声卡，覆盖七次真人语音、插话、总结、两轮追问、报告保存和重新读取。
+scripts/probe-step-output.mjs 直接用生产短时凭证检查四种 StepFun 音色与逐字播报。scripts/probe-role-voices.mjs 验证正式 HTTP 播报接口并保存 WAV。scripts/live-natural-flow.mjs 使用真实 SessionController、ASR / LLM / 语音输出与持久化接口，模拟麦克风输入与按真实时长运行的声卡，覆盖八段真人语音（含分段长介绍）、插话、总结、两轮追问、报告保存和重新读取。
 
 原始音频、转写与报告证据位于 artifacts/live-natural-voice，并由 Real voice acceptance 工作流上传。模拟声卡无法验证物理扬声器回采、真实设备 AEC 与手机兼容性。
 
@@ -61,7 +61,7 @@ Vercel 原生 Node 函数的方括号动态文件在本部署只匹配一个路�
 
 ## 验收与页面保持一致
 
-实音脚本使用 SetupForm 相同的 generateCandidates 与固定种子，包含候选人学校、专业、实习背景；完整传递文字 LLM 的流式回调，统计收到的增量。正常真人回合等待主持提示播完，单独的插话回合仍在候选人播放时注入语音。它检查转写覆盖率、前缀在真人发言之前、报告会话与分数一致，以及七段发言实际落库。
+实音脚本使用 SetupForm 相同的 generateCandidates 与固定种子，包含候选人学校、专业、实习背景；完整传递文字 LLM 的流式回调，统计收到的增量。正常真人回合等待主持提示播完，单独的插话回合仍在候选人播放时注入语音。它检查转写覆盖率、前缀在真人发言之前、报告会话与分数一致，以及八段发言实际落库。
 
 实音工作流串行共享生产语音额度，四音色依次检查，保留发布后的完整验收与手动完整验收。工作流与音频证据可在 [Real voice acceptance](https://github.com/llingqi77-tech/interview-new/actions/workflows/live-voice.yml) 查看；没有 result.json / LIVE-PASS 的失败运行不能算整场通过。
 
@@ -72,3 +72,13 @@ Vercel 原生 Node 函数的方括号动态文件在本部署只匹配一个路�
 客户端现在仅对官方 StepFun 端点的 step-5 / step-5-preview 互动 reply 默认发送 reasoning_effort=low。DEEPSEEK_REASONING_REPLY 等 action 配置优先，其次是显式 DEEPSEEK_REASONING。报告、出题和其他模型保留原策略；没有延长前端超时，也没有更换文字或语音模型。
 
 策略回归同时检查互动低推理档、报告隔离、其他厂商隔离及显式配置的优先级。模型参数依据：[Step 5 官方文档](https://platform.stepfun.ai/docs/en/guides/models/step-5)。
+
+## 长介绍与重连修复
+
+用户截图暴露的两个问题通过故障注入复现：WebSocket 升级后配置未确认时没有超时，session.created 又会提前重置重试次数；静音阶段重连成功后因没有启动麦克风而不通知界面就绪。现在以 session.updated 为配置成功边界，升级与配置确认共用超时，有界恢复不再依赖半开连接最终发出 close。配置好的静音连接也通知就绪；麦克风获取另有 8 秒超时，旧连接的异步采集结果无法进入新连接。已建立路径连续失败后交替尝试备用入口，并刷新短时凭证。输入重连期间暂停 AI 接话；恢复失败仍提供按次录音与文字入口。
+
+原先群面介绍在首个最终 ASR 分段到达时立即推进到 AI，随后阶段限制关闭了真人输入。这会把长介绍中间的一次停顿当作介绍结束。现在介绍的各段最终稿分别保留；停顿不会换人。用户点击“结束自我介绍”或个人时间到后先停止新增采集，必要时提交输入缓冲，等所有在途分段识别完成，再交给 AI。等待最后一段时保持识别通道接收；失败会提示重试，不把部分文本冒充完整稿。
+
+三段产品确认稿位于 src/data/candidateIntroductions.ts。准备页将三位候选人的姓名、学校和专业与稿件对应，保留岗位实习上下文与原有讨论性格。只有 INTRO 阶段读取固定稿；自由讨论、总结与追问继续走原模型。
+
+回归测试先观察失败再实现修复。真实整场脚本增加不少于 20 秒的第二段介绍音频，第一段后检查介绍仍属于真人，点击结束时直接提交尾句；要求长段转录覆盖率至少 85%。随后在 AI 介绍时强制中断输入连接，检查静音重连可以恢复就绪，麦克风仍关闭，后续讨论可以重新收音。固定三段 AI 介绍须全文匹配并落入转录。模拟硬件与物理回声的验收边界不变。
