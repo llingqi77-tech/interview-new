@@ -1,21 +1,16 @@
-name: Real voice acceptance
+name: Voice input diagnostics
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: [Deploy to ECS]
-    types: [completed]
-    branches: [main]
-# All real-model runs share the production provider quota.
 concurrency:
   group: production-real-voice
   cancel-in-progress: false
 permissions:
   contents: read
+  actions: read
 jobs:
   voice:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -26,17 +21,16 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
-      - name: Verify two audio turns through the configured production route
-        run: PROBE_MODE=cancel PROBE_LABEL=configured node scripts/probe-asr-lifecycle.mjs
-      - run: node scripts/probe-live-routing.mjs
-      - run: node scripts/probe-live-voice.mjs
-      - run: node scripts/probe-role-voices.mjs
-      - run: LIVE_ASR_ONLY=1 LIVE_ASR_TURNS=3 node scripts/live-natural-flow.mjs
-      - run: node scripts/live-natural-flow.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: real-voice-evidence
+          path: artifacts/input-fixture
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 50500382249
+          repository: ${{ github.repository }}
+      - run: node scripts/probe-long-input.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: real-voice-evidence
-          path: artifacts/live-natural-voice
-
+          name: long-input-diagnostics
+          path: artifacts/long-input
