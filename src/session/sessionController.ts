@@ -145,6 +145,8 @@ export class SessionController {
   private realtimeSpeakingCharId: string | null = null;
   private userVadStartedAt = 0;
   private userTranscriptCompletedAt = 0;
+  /** Realtime VAD may split one human turn at pauses; combine every finalized segment. */
+  private realtimeSpeechParts: string[] = [];
   /** panel：用户在个人陈述阶段内的发言时间，用于说完后自动进问答 */
   private openingUserSpeechAt = 0;
   /** 当前发言权窗口归属。只有它结束时才允许清零 speakEndsAt */
@@ -221,6 +223,7 @@ export class SessionController {
   dispose(): void {
     this.disposed = true;
     this.clearRealtimeFinalTimer();
+    this.realtimeSpeechParts = [];
     this.realtimeTried = false;
     this.realtimeGeneration += 1;
     this.turnEpoch += 1;
@@ -1216,7 +1219,7 @@ export class SessionController {
       speakers: collectVoiceSpeakers(this.format, this.deps.roles),
       // AI 角色播报走 StepFun HTTP PCM 流；保留一条 Realtime 耳会话处理 VAD 与转写。
       enableMouths: false,
-      createClient: opts => create({...opts, silenceDurationMs:3000, confirmWindowMs:160, cooldownMs:250}),
+      createClient: opts => create({...opts, silenceDurationMs:1000, confirmWindowMs:160, cooldownMs:250}),
       createLanes: this.deps.createVoiceLanes,
       onMouthPlayback: (roleId, speaking) => this.onMouthPlayback(roleId, speaking),
       earEvents: {
@@ -1243,23 +1246,27 @@ export class SessionController {
           this.clearRealtimeFinalTimer();
           this.store.set({realtimeStatus:'connecting',userSpeaking:false,recordingHint:'语音连接中断，正在重新连接。'});
         },
-        onVadStart: () => { if (this.realtimeCanListen()) this.onUserVadStart(); },
-        onVadStop: () => { if (this.realtimeCanListen()) this.onUserVadStop(); },
-        onUserTranscript: ({ text, isFinal, speechActive }) => {
+        onVadStart: () => {
+          if (!this.realtimeCanListen()) return;
+          this.onUserVadStart();
+        },
+        onVadStop: () => {
+          if (!this.realtimeCanListen()) return;
+          this.onUserVadStop();
+        },
+        onUserTranscript: ({ text, isFinal, speechActive, utteranceId }) => {
           if (this.disposed || this.finished || generation !== this.realtimeGeneration || !this.realtimeCanListen()) return;
           if (!isFinal) { this.store.set({recordingHint:text,userSpeaking:true}); return; }
-          this.clearRealtimeFinalTimer();
-          this.store.set({recordingHint:'',userSpeaking:false});
-          if (!text.trim()) { this.scheduleNextTurn(); return; }
-          if (isFinal) {
-            console.info('[voice-metrics] asr_final', {
-              path: 'stepfun_realtime',
-              chars: text.length,
-              vad_to_final_ms: this.userVadStartedAt ? Date.now() - this.userVadStartedAt : null,
-            });
-            this.sendUserSpeech(text);
-            if (speechActive) this.store.set({userSpeaking:true});
+          if (!text.trim()) {
+            if (!speechActive && this.realtimeSpeechParts.length) this.flushRealtimeSpeech(generation);
+            return;
           }
+          this.realtimeSpeechParts.push(text.trim());
+          if (speechActive || this.router?.ear.isInputInFlight?.()) {
+            this.store.set({recordingHint:'',userSpeaking:true});
+            return;
+          }
+          this.flushRealtimeSpeech(generation);
         },
         onError: (error) => {
           console.error('Realtime 错误:', error.code, error.message);
@@ -1268,6 +1275,20 @@ export class SessionController {
         onClose: () => this.handleEarClosed(generation),
       },
     });
+  }
+
+  private flushRealtimeSpeech(generation: number): void {
+    if (this.disposed || this.finished || generation !== this.realtimeGeneration) return;
+    const text = this.realtimeSpeechParts.splice(0).join(' ').trim();
+    this.clearRealtimeFinalTimer();
+    this.store.set({recordingHint:'',userSpeaking:false});
+    if (!text) { this.scheduleNextTurn(); return; }
+    console.info('[voice-metrics] asr_final', {
+      path: 'stepfun_realtime',
+      chars: text.length,
+      vad_to_final_ms: this.userVadStartedAt ? Date.now() - this.userVadStartedAt : null,
+    });
+    this.sendUserSpeech(text);
   }
 
   private attachRouter(router: RealtimeVoiceRouter, generation: number): void {
