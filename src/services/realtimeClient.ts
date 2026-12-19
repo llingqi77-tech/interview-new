@@ -38,7 +38,7 @@ export interface RealtimeEvents {
   onPlaybackChange?(speaking: boolean): void;
   /** 连接已 open 且 session.update 已发出（嘴会话用来冲刷排队台词） */
   onOpen?(): void;
-  /** Upstream session and microphone are both ready to accept speech. */
+  /** Session is configured; capture is ready whenever listening is enabled. */
   onReady?(): void;
   onReconnecting?(): void;
 }
@@ -371,7 +371,7 @@ export class RealtimeClient {
     if (!muted && this.everOpened) void this.startMic();
   }
 
-  /** Stop capture, commit any remaining speech and wait for its final transcript before muting. */
+  /** Stop capture, drain server VAD with silence and await the final transcript before muting. */
   async finishInput(): Promise<boolean> {
     if (this.inputFinishing) return false;
     this.inputFinishing = true;
@@ -380,17 +380,38 @@ export class RealtimeClient {
       if (!this.inputInFlight) return true;
       if (!this.upstreamConfigured || this._state !== 'open') return false;
       return await new Promise<boolean>(resolve => {
-        const timer = setTimeout(() => finish(false), 12000);
+        const socket = this.ws;
+        const silenceMs = this.opts.silenceDurationMs ?? 100;
+        let tailTimer: ReturnType<typeof setInterval> | null = null;
+        let settled = false;
+        const timer = setTimeout(() => finish(false), silenceMs + 12000);
         const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
+          if (tailTimer) clearInterval(tailTimer);
           this.finishResolve = null;
           resolve(ok);
         };
         this.finishResolve = finish;
         if (this.inputSpeechActive) {
-          this.inputSpeechActive = false;
-          this.currentSpeechId = null;
-          this.sendJson({ type:'input_audio_buffer.commit' });
+          // The live provider rejects input_audio_buffer.commit in server_vad mode.
+          // Continue the PCM timeline with real-time silence after stopping hardware,
+          // so VAD closes the utterance naturally without dropping its last words.
+          const silence = int16ArrayToBase64(new Int16Array(REALTIME_INPUT_SAMPLE_RATE / 10));
+          let sentMs = 0;
+          const tail = () => {
+            if (settled) return;
+            if (this.ws !== socket || this._state !== 'open') { finish(false); return; }
+            if (!this.inputSpeechActive || sentMs >= silenceMs + 500) {
+              if (tailTimer) clearInterval(tailTimer);
+              return;
+            }
+            this.sendJson({type:'input_audio_buffer.append',audio:silence});
+            sentMs += 100;
+          };
+          tailTimer = setInterval(tail,100);
+          tail();
         }
       });
     } finally { this.inputFinishing = false; }

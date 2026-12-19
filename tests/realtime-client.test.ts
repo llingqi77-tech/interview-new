@@ -593,13 +593,17 @@ test('created-only reconnects cannot reset the recovery budget forever', async (
   assert.ok(h.events.log.includes('close'));
  } finally {h.client.dispose()}
 });
-test('finishing microphone input submits its last buffer before capture is muted', async () => {
+test('finishing server VAD input drains with silence and never sends an unsupported commit', async () => {
  const h=await makeClient({channel:'ear'});
  try {
   h.client.start();h.sockets[0].open();await sleep(1);
   h.sockets[0].emit({type:'input_audio_buffer.speech_started'});
   const finishing=h.client.finishInput();
-  assert.ok(h.sockets[0].sentJson().some(x=>x.type==='input_audio_buffer.commit'));
+  assert.ok(!h.sockets[0].sentJson().some(x=>x.type==='input_audio_buffer.commit'));
+  const tail=h.sockets[0].sentJson().find(x=>x.type==='input_audio_buffer.append');
+  assert.ok(tail,'server VAD must receive the silent tail after hardware capture stops');
+  assert.equal(Buffer.from(String(tail.audio),'base64').byteLength,4800);
+  h.sockets[0].emit({type:'input_audio_buffer.speech_stopped',item_id:'last'});
   h.sockets[0].emit({type:'conversation.item.input_audio_transcription.completed',item_id:'last',transcript:'最后一句不能丢失'});
   assert.equal(await finishing,true);
   assert.ok(h.events.log.includes('transcript:最后一句不能丢失:true'));
