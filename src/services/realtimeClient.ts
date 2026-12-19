@@ -702,7 +702,13 @@ export class RealtimeClient {
           this.completedInputs.add(id);
           if (this.completedInputs.size > 256) this.completedInputs.delete(this.completedInputs.values().next().value!);
         }
-        const text = typeof msg.transcript === 'string' ? msg.transcript : '';
+        const streamedText = this.inputText.get(id ?? 'current') ?? this.inputText.get('current') ?? '';
+        const completedText = typeof msg.transcript === 'string' ? msg.transcript : '';
+        // Some realtime finals are spuriously much shorter than the streamed deltas
+        // for long speech (e.g. final="嗯" after a full introduction). Preserve the
+        // richer hypothesis instead of replacing recognized content with a tail word.
+        const text = streamedText.trim().length > completedText.trim().length
+          ? streamedText : completedText;
         this.pendingInputs.delete(id ?? 'current');
         this.pendingInputs.delete('current');
         if (this.currentSpeechId === (id ?? 'current') || this.currentSpeechId === 'current') {
@@ -711,6 +717,7 @@ export class RealtimeClient {
         }
         this.inputInFlight = this.inputSpeechActive || this.pendingInputs.size > 0;
         this.inputText.delete(id ?? 'current');
+        if (id) this.inputText.delete('current');
         if (text.trim()) this.transientErrorRetries = 0;
         this.events.onUserTranscript({ text, isFinal:true, utteranceId:id, speechActive:this.inputSpeechActive });
         if (!this.inputInFlight) this.finishResolve?.(Boolean(text.trim()));
