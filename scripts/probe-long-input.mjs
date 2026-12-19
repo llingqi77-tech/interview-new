@@ -13,15 +13,15 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function wait(f,ms){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw new Error('diagnostic wait timeout');await sleep(30)}}
 const clean=s=>[...s.replace(/[^\p{L}\p{N}]/gu,'').toLowerCase()];
 function coverage(s){const a=clean(expected),b=clean(s),row=Array(b.length+1).fill(0);for(const x of a){let prev=0;for(let j=1;j<=b.length;j++){const old=row[j];row[j]=x===b[j-1]?prev+1:Math.max(row[j],row[j-1]);prev=old}}return row[b.length]/a.length}
-async function probe(name,threshold){
+async function probe(name,threshold,noCancel=false){
  const start=Date.now(),events=[],finals=[];let frame=null,queue=[],sentAudioBytes=0,hardwareBytes=0,ready=0;
  const note=(type,data={})=>events.push({ms:Date.now()-start,type,...data});
  const client=await RealtimeClient.create({channel:'ear',silenceDurationMs:3000,vadThreshold:threshold,confirmWindowMs:160,cooldownMs:250,
   fetchFn:(u,o)=>fetch(new URL(u,base),o),
   wsFactory:url=>{
    const ws=new WebSocket(url);const send=ws.send.bind(ws);
-   ws.send=function(raw,...args){try{const m=JSON.parse(raw);if(m.type==='input_audio_buffer.append')sentAudioBytes+=Buffer.from(m.audio,'base64').length}catch{}return send(raw,...args)};
-   ws.on('message',raw=>{try{const m=JSON.parse(raw);if(/input_audio|session|error/.test(m.type))note('provider',{packet:m})}catch{}});
+   ws.send=function(raw,...args){try{const m=JSON.parse(raw);if(m.type==='response.cancel'&&noCancel){note('blocked_cancel');return}if(m.type==='input_audio_buffer.append')sentAudioBytes+=Buffer.from(m.audio,'base64').length}catch{}return send(raw,...args)};
+   ws.on('message',raw=>{try{const m=JSON.parse(raw);if(/input_audio|session|error|response.created|response.cancelled|response.done/.test(m.type))note('provider',{packet:m})}catch{}});
    return ws;
   },
   micFactory:async receiver=>{frame=receiver;note('mic_start');return{echoCancellation:true,stop(){frame=null;note('mic_stop')}}},
@@ -44,20 +44,15 @@ async function probe(name,threshold){
  let result;
  try{
   client.start();await wait(()=>ready>0,40000);
-  await feed(shortWav,false);await sleep(500);
+
   const long=await feed(longWav,true);
-  result={name,threshold,...long,coverage:coverage(long.text),sentAudioBytes,hardwareBytes,echo:client.echoStats,events};
- }catch(e){result={name,threshold,error:String(e),finals,sentAudioBytes,hardwareBytes,echo:client.echoStats,events}}
+  result={name,threshold,...long,coverage:coverage(long.text),sentAudioBytes,hardwareBytes,echo:{...client.echoStats},events};
+ }catch(e){result={name,threshold,error:String(e),finals,sentAudioBytes,hardwareBytes,echo:{...client.echoStats},events}}
  finally{clearInterval(timer);client.dispose();writeFileSync(out+'/'+name+'.json',JSON.stringify(result,null,2))}
  console.log('[LONG-ASR]',JSON.stringify({...result,events:undefined}));
  return result;
 }
 const results=[];
-for(const [name,threshold] of [['current-repeat-1',1200],['current-repeat-2',1200],['lower-vad-control',300]])results.push(await probe(name,threshold));
-const r=await fetch(base+'/api/asr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audio:longWav.toString('base64'),format:{type:'wav'}}),signal:AbortSignal.timeout(45000)});
-const body=await r.text();let transcript='',acc='';
-for(const block of body.split('\n\n')){const event=block.match(/^event:\s*(.+)$/m)?.[1];const data=block.split('\n').find(l=>l.startsWith('data:'));if(!data)continue;try{const d=JSON.parse(data.slice(5));if(event==='delta')acc+=d.delta??'';if(event==='done')transcript=d.text??''}catch{}}
-const dedicated={status:r.status,text:transcript||acc,coverage:coverage(transcript||acc),error:r.ok?undefined:body.slice(0,300).replace(/sk-[\w-]+/g,'***')};
-writeFileSync(out+'/dedicated-asr.json',JSON.stringify(dedicated,null,2));
-console.log('[DEDICATED-ASR]',JSON.stringify(dedicated));
-writeFileSync(out+'/summary.json',JSON.stringify({results:results.map(r=>({...r,events:undefined})),dedicated},null,2));
+results.push(await probe('cancel-current',1200,false));
+results.push(await probe('ignore-auto-response',1200,true));
+writeFileSync(out+'/summary.json',JSON.stringify(results.map(r=>({...r,events:undefined})),null,2));
