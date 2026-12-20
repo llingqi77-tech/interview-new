@@ -18,17 +18,15 @@ func replyPhaseHint(p types.ReplyPayload, recent []types.HistoryItem, topicPoint
 	case opening:
 		return replyOpeningHint(p.Topic, p.History)
 	case strings.Contains(p.Phase, `深入讨论`):
-		return fmt.Sprintf(`
+		base := `
 【阶段要求：深入讨论与方案贡献 - 必须严格遵守】
 - **提出自己的观点**，分析和评判其他人的观点，推进讨论
 - **必须针对具体问题提出建设性观点**，推动整体方案向前发展
 - 可以质疑、补充、延伸他人的观点，但要提出自己的见解
 - **关注方案的可行性和完整性**，为整体方案贡献具体内容
 - **针对其他人的观点进行分析和评判**，选取合适的，去掉不合适的
-  %s
-  %s
-  %s
-- 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`, roleDutyHint(displayRole), replyEvaluationHint(recent), replyKeyPointHint(p, points))
+- 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`
+		return base + "\n" + roleDutyHint(displayRole) + "\n" + replyEvaluationHint(recent) + "\n" + replyKeyPointHint(p, points)
 	case containsAny(p.Phase, `总结`, `收尾`):
 		return replySummaryHint(p, recent, points, displayRole == "STRUCTURED")
 	default:

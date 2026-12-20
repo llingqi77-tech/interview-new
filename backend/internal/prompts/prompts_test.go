@@ -85,7 +85,7 @@ func TestBuildHostPrompt(t *testing.T) {
 			prompt := BuildHostPrompt(types.ReplyPayload{
 				Card: analystCard(), Topic: `共享单车乱停问题`, JobTitle: `产品经理`, Phase: tt.phase,
 			})
-   checkPrompt(t, prompt, []string{`主持面试官`, `不替候选人提出业务方案`, `小问推进`, tt.directive,
+   checkPrompt(t, prompt, []string{`主持面试官`, `不发表任何业务观点，不评价候选人观点优劣`, tt.directive,
 				`（还没有人发言）`, `只输出一行 JSON`, `"content": "你的台词"`, `"target": null`}, nil)
 		})
 	}
