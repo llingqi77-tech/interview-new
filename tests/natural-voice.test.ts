@@ -55,6 +55,17 @@ test('completed transcripts remain buffered while another audio transcription is
   assert.equal(messages[0].content,'第一段完整经历 第二段负责实验验证');
  }finally{h.c.dispose()}
 });
+test('pending realtime final keeps the live subtitle visible',async()=>{
+ const h=liveController();try{
+  await h.c.initRealtime();h.c.store.set({micOn:true});
+  let pending=true;
+  (h.c as unknown as {router:{ear:{isInputInFlight:()=>boolean},dispose:()=>void}}).router={ear:{isInputInFlight:()=>pending},dispose(){}};
+  h.events.onUserTranscript({text:'正在识别的长句',isFinal:true,utteranceId:'seg-1'});
+  assert.equal(h.c.store.getSnapshot().recordingHint,'正在识别的长句');
+  pending=false;
+  h.events.onUserTranscript({text:'后续句子',isFinal:true,utteranceId:'seg-2'});
+ }finally{h.c.dispose()}
+});
 test('muted or disposed realtime input cannot add a late user utterance',async()=>{
  const h=liveController(); await h.c.initRealtime();h.c.store.set({micOn:false});
  h.events.onUserTranscript({text:'静音中的旧结果',isFinal:true});

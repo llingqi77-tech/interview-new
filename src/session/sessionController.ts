@@ -1263,7 +1263,9 @@ export class SessionController {
           }
           this.realtimeSpeechParts.push(text.trim());
           if (speechActive || this.router?.ear.isInputInFlight?.()) {
-            this.store.set({recordingHint:'',userSpeaking:true});
+            // Keep the live subtitle visible while another provider transcription
+            // item is still pending; clearing it here made realtime ASR look silent.
+            this.store.set({recordingHint:this.realtimeSpeechParts.join(' '),userSpeaking:true});
             return;
           }
           this.flushRealtimeSpeech(generation);
