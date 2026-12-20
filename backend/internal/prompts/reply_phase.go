@@ -25,8 +25,9 @@ func replyPhaseHint(p types.ReplyPayload, recent []types.HistoryItem, topicPoint
 - 可以质疑、补充、延伸他人的观点，但要提出自己的见解
 - **关注方案的可行性和完整性**，为整体方案贡献具体内容
 - **针对其他人的观点进行分析和评判**，选取合适的，去掉不合适的
- %s
- %s
+  %s
+  %s
+  %s
 - 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`, roleDutyHint(displayRole), replyEvaluationHint(recent), replyKeyPointHint(p, points))
 	case containsAny(p.Phase, `总结`, `收尾`):
 		return replySummaryHint(p, recent, points, displayRole == "STRUCTURED")
