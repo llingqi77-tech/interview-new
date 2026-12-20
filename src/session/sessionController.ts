@@ -531,7 +531,7 @@ export class SessionController {
     if (!ear) return;
     ear.setMuted(!this.realtimeCanListen());
     if (typeof ear.setSilenceDuration === 'function') {
-      const ms = currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'SUMMARY' ? 8000 : 3000;
+      const ms = currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'SUMMARY' ? 8000 : 1200;
       if (ms !== this.realtimeSilenceMs) { ear.setSilenceDuration(ms); this.realtimeSilenceMs = ms; }
     }
   }
@@ -601,6 +601,19 @@ export class SessionController {
       recordingHint: text.trim() ? '' : '未识别到发言，请重试或使用文字输入。' });
     if (text.trim()) this.sendUserSpeech(text);
     else this.scheduleNextTurn();
+  }
+
+  /** Continuous Realtime mode keeps the microphone open; this only closes the session. */
+  stopContinuousVoice(): void {
+    if (this.finished || this.disposed || !this.realtime) return;
+    const intro = this.format === 'lgd' &&
+      currentPhase(this.phaseRef, this.format, this.phaseConfig).id === 'INTRO' &&
+      currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user';
+    this.store.set({micOn:false, userSpeaking:false, recordingHint:''});
+    this.syncRealtimeInput();
+    this.clearRealtimeFinalTimer();
+    if (intro) this.advancePhaseClock(Date.now(), true);
+    this.scheduleNextTurn();
   }
 
   toggleCamera(): void {
@@ -855,7 +868,10 @@ export class SessionController {
       now,
       stageUrgency: stageUrgency(this.phaseRef, now, this.format, this.phaseConfig),
       silenceMs: this.silenceMs(now),
-      ...(this.format === 'lgd' && phase.id === 'FREE_DISCUSSION' ? { userTargetShare: 0.5 } : {}),
+      // AI candidates must actively open and sustain the discussion; the user
+      // remains protected from being crowded out, but the scheduler does not wait
+      // for a human sentence before every AI contribution.
+      ...(this.format === 'lgd' && phase.id === 'FREE_DISCUSSION' ? { userTargetShare: 0.35 } : {}),
     });
     if (this.withinBargeInHold(now) && decision.speakerId !== 'user') {
       this.scheduled = setTimeout(() => this.runScheduledTurn(), BARGE_IN_RETRY_MS);

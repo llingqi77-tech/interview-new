@@ -25,9 +25,9 @@ func replyPhaseHint(p types.ReplyPayload, recent []types.HistoryItem, topicPoint
 - 可以质疑、补充、延伸他人的观点，但要提出自己的见解
 - **关注方案的可行性和完整性**，为整体方案贡献具体内容
 - **针对其他人的观点进行分析和评判**，选取合适的，去掉不合适的
-%s
-%s
-- 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`, replyEvaluationHint(recent), replyKeyPointHint(p, points))
+ %s
+ %s
+- 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`, roleDutyHint(displayRole), replyEvaluationHint(recent), replyKeyPointHint(p, points))
 	case containsAny(p.Phase, `总结`, `收尾`):
 		return replySummaryHint(p, recent, points, displayRole == "STRUCTURED")
 	default:
@@ -48,6 +48,17 @@ func replyEvaluationHint(recent []types.HistoryItem) string {
 		}
 	}
 	return ""
+}
+
+func roleDutyHint(displayRole string) string {
+	switch displayRole {
+	case "STRUCTURED":
+		return `【你的固定职责：议程推进者】主动管理讨论节奏：提出当前小问的判断、时间取舍和暂定结论；每完成一问都明确“这一问结论是……，接下来进入第N问”。不能只等待真人确认。`
+	case "AGGRESSIVE":
+		return `【你的固定职责：观点与质疑者】必须主动提出自己的立场、反例和取舍；至少指出一个方案风险或不成立的边界，再给出替代方案。不能只追问真人，也不能只说“你怎么看”。`
+	default:
+		return `【你的固定职责：落地补充者】主动把讨论落到供给、流量、用户、指标和风险中的具体执行细节；提出可操作方案和3-5个衡量指标，补齐其他角色遗漏的落地问题。不能只附和或等待确认。`
+	}
 }
 
 func replyOpeningHint(topic string, recent []types.HistoryItem) string {
