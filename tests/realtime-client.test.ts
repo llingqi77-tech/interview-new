@@ -449,6 +449,15 @@ test('ear streams revised input text, tracks pending transcripts, and deduplicat
  h.client.dispose();
 });
 
+test('a short final hypothesis cannot replace a longer streamed transcript',async()=>{
+ const h=await makeClient({channel:'ear'});
+ h.client.start();h.sockets[0].open();const ws=h.sockets[0];
+ ws.emit({type:'conversation.item.input_audio_transcription.delta',item_id:'long',delta:'我在第一段实习中负责用户访谈和实验设计'});
+ ws.emit({type:'conversation.item.input_audio_transcription.completed',item_id:'long',transcript:'嗯'});
+ assert.ok(h.events.log.includes('transcript:我在第一段实习中负责用户访谈和实验设计:true'));
+ h.client.dispose();
+});
+
 
 test('input readiness is reported after microphone setup, never at websocket upgrade',async()=>{
  let ready=0;

@@ -153,9 +153,15 @@ try{
  assert.equal(controller.store.getSnapshot().phase.openingIndex,0,'a pause must not finish the personal introduction');
  const introBefore=finals.length;
  const longIntroSeconds=await userClip(longIntroduction);audioAttempts++;
- assert.ok(longIntroSeconds>=20,'long self introduction needs at least twenty seconds of actual speech');
- await wait(()=>frames.length===0,'complete long microphone audio',70000);
- await sleep(150);
+  assert.ok(longIntroSeconds>=20,'long self introduction needs at least twenty seconds of actual speech');
+  await wait(()=>frames.length===0,'complete long microphone audio',70000);
+  // Drain the configured 1s server VAD silence window before ending the mic.
+  // Otherwise stop() can race the provider's final transcription event and make
+  // a complete long utterance look like a one word ASR failure.
+  frames.push(Buffer.alloc(4800*15));
+  await wait(()=>frames.length===0,'send VAD silence tail',5000);
+  await sleep(1200);
+  await sleep(150);
  await controller.toggleRecording();
  assert.ok(finals.length>introBefore,'finish button waits for the last real ASR segment');
  assert.ok(transcriptCoverage(longIntroduction,finals.at(-1))>=0.85,'long introduction must be recognized in full');
@@ -216,7 +222,6 @@ try{
  const result={backend:base,routes:[...routes],sessionId:session.id,finals,voices:[...ttsVoices],llmReplies:replyCount,replyStreamChunks,audioFiles:audioIndex,reconnectCount,audioAttempts,durationMs:Date.now()-finished.start,score:report.overall_score,reportReloaded:true,transcriptReloaded:true,spokenPrefix:prefix.content,messages:finished.messages,events:finished.events,report,hardware:'synthetic microphone and playback clock; real ASR/LLM/TTS/backend'};
  writeFileSync(out+'/result.json',JSON.stringify(result,null,2));console.log('[LIVE-PASS]',JSON.stringify({...result,messages:undefined,events:undefined,report:undefined}));
 }finally{writeFileSync(out+'/trace.json',JSON.stringify({finals,realtimeErrors,voices:[...ttsVoices],replyCount,messages:controller.store.getSnapshot().messages,phase:controller.store.getSnapshot().phase},null,2));unsub();controller.dispose();clearInterval(tick)}
-
 
 
 
