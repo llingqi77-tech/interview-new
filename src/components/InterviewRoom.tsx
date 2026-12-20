@@ -366,11 +366,11 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
               opening && !opening.allDone ? (opening.isUser ? '请你先自我介绍' : `${opening.speakerName} 正在自我介绍`) : speakingRight.label}
           </div>
 
-          {partialText && (
-            <div className="glass-chip text-xs text-info px-3 py-1.5" data-testid="asr-partial">
-              {partialText}
-            </div>
-          )}
+           {partialText && (
+             <div className="glass-chip text-xs text-info px-3 py-1.5" data-testid="asr-partial" aria-live="polite">
+               <span className="mr-1 text-muted">实时转写</span>{partialText}
+             </div>
+           )}
 
           {textInputOpen && !locked && !listening && (
             <div className="flex gap-2">
