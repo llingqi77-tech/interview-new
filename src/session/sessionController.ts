@@ -804,7 +804,15 @@ export class SessionController {
       }
       if (phaseId === 'FREE_DISCUSSION') this.discussionStartedAt = Date.now();
       if (phaseId === 'FREE_DISCUSSION' || phaseId === 'SUMMARY') {
-        void this.triggerAITurn(HOST_CARD, { speakerKind: 'host', force: true });
+        // 阶段固定引导语与主持人的动态发言共用 TTS 播放器。
+        // 等引导语完整播完再生成主持发言，避免新 TTS 请求取消当前引导语。
+        const epoch = this.turnEpoch;
+        void (announcement ?? Promise.resolve()).then(() => {
+          if (epoch !== this.turnEpoch || this.disposed || this.finished) return;
+          const current = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+          if (current.id !== phaseId) return;
+          void this.triggerAITurn(HOST_CARD, { speakerKind: 'host', force: true });
+        });
       }
       return;
     }

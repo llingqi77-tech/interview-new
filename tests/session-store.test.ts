@@ -386,6 +386,27 @@ test('群面真人提交后依次播放三段资料介绍，播完即进入审�
   } finally { c.dispose(); }
 });
 
+test('阶段引导语播完前不启动主持人的下一条发言', async t => {
+  let finishAnnouncement!: () => void;
+  let replies = 0;
+  t.mock.method(VoiceService.prototype, 'speak', () => new Promise<void>(resolve => { finishAnnouncement = resolve; }));
+  const c = new SessionController(makeDeps({ generateReply: async () => {
+    replies++;
+    return { content: '主持人补充说明。', emotion: 'neutral', target: null, stepfun_tts_instruction: null };
+  } }));
+  try {
+    c.forcePhaseForTest({ ...FREE_DISCUSSION, phaseStartedAt: Date.now() });
+    c.init();
+    (c as unknown as { lastAnnouncedPhase: string }).lastAnnouncedPhase = 'READING';
+    (c as unknown as { onStageEnter: (phaseId: string) => void }).onStageEnter('FREE_DISCUSSION');
+    await sleep(20);
+    assert.equal(replies, 0, '主持人动态发言不应抢占尚未播完的阶段引导语');
+    finishAnnouncement();
+    await sleep(20);
+    assert.equal(replies, 1, '阶段引导语结束后应启动主持人发言');
+  } finally { c.dispose(); }
+});
+
 test('进房不开麦，点按打断 AI 后停顿不提交，结束只发一次', async t => {
   let starts=0, stopped=0, interrupted=0;
   t.mock.method(VoiceService.prototype,'startAsr', async (_partial: unknown, final: (s:string)=>void) => {
