@@ -36,6 +36,30 @@ test('openingOrder：panel 只有用户；lgd 真人先开始，然后才是 AI 
   assert.deepEqual(buildOpeningOrder([{ id: '' } as RoleCard], 'lgd', () => 0), ['user']);
 });
 
+test('唯一 AI 议程推进者是本场开场顺序第一位的候选人', async () => {
+  let request: Record<string, unknown> | null = null;
+  const c = new SessionController({
+    state: { topic: '核心要点：\n1、效率\n2、协作', jobTitle: '产品经理', company: '测试公司', status: 'DISCUSSING' },
+    roles: cards,
+    sessionId: null,
+    consentSaveTranscript: false,
+    cameraEnabled: false,
+    facingMode: 'user',
+    onFinish: () => undefined,
+    generateReply: async (params) => {
+      request = params as unknown as Record<string, unknown>;
+      return { content: '先分析第一问。', emotion: 'neutral', target: null, stepfun_tts_instruction: null };
+    },
+  });
+  try {
+    c.forcePhaseForTest({ format: 'lgd', phaseIndex: 3, phaseStartedAt: Date.now(), openingIndex: 4, openingStartedAt: Date.now(), warned: false, wrapped: false, finished: false });
+    await c.triggerAITurn(cards[1], { speakerKind: 'candidate', force: true });
+    assert.equal(request?.keyPointGuide, false);
+    await c.triggerAITurn(cards[0], { speakerKind: 'candidate', force: true });
+    assert.equal(request?.keyPointGuide, true);
+  } finally { c.dispose(); }
+});
+
 test('KeyPointTracker：仅明确小结和转题推进，次数或时间规划不能跳题', () => {
   const tracker = new KeyPointTracker();
   tracker.reset(null);
@@ -61,6 +85,18 @@ test('KeyPointTracker：仅明确小结和转题推进，次数或时间规划�
   assert.equal(tracker.shouldAdvancePhase('我来总结', 0.1), false);
   assert.equal(tracker.shouldAdvancePhase('我来总结', 1), true);
   assert.equal(tracker.shouldAdvancePhase('继续聊', 0.9), false);
+});
+
+test('议程信号：真人提到推进到第2小问后按计划切换，单独“第2问”不会过早跳转', () => {
+  const tracker = new KeyPointTracker();
+  tracker.reset(['问题一', '问题二', '问题三']);
+  tracker.noteUtterance();
+  assert.equal(tracker.advanceOnAgendaSignal('我想先看第2小问的成本', 0.1), false);
+  tracker.noteUtterance();
+  assert.equal(tracker.advanceOnAgendaSignal('现在我们推进到第2小问，先讨论验证方式', 0.45), true);
+  assert.equal(tracker.index, 1);
+  assert.equal(tracker.current, '问题二');
+  assert.equal(tracker.discussionCount, 0);
 });
 
 test('SaveQueue：失败只记日志；挂死的落库最多等到超时', async () => {

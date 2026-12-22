@@ -32,6 +32,8 @@ export interface ReplyParams {
   allKeyPointsDiscussed?: boolean;
   allKeyPoints?: string[];
   currentKeyPointIndex?: number;
+  /** 只有该候选人负责发起小问之间的议程转换；真人仍可随时推进。 */
+  keyPointGuide?: boolean;
   /** 语音版：LLM 输出 JSON（emotion/instruction），用于 TTS 与形象表情 */
   voiceMode?: boolean;
   /** 发言者身份：candidate/host/interviewer（服务端 prompt 分支） */
@@ -98,6 +100,7 @@ export async function generateAIReply(
     allKeyPointsDiscussed: params.allKeyPointsDiscussed,
     allKeyPoints: params.allKeyPoints ?? [],
     currentKeyPointIndex: params.currentKeyPointIndex ?? 0,
+    keyPointGuide: params.keyPointGuide ?? false,
     voiceMode: params.voiceMode ?? false,
     speakerKind: params.speakerKind ?? 'candidate',
     company: params.company ?? '',

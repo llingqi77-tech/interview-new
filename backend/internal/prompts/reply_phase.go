@@ -27,7 +27,7 @@ func replyPhaseHint(p types.ReplyPayload, recent []types.HistoryItem, topicPoint
 - **针对其他人的观点进行分析和评判**，选取合适的，去掉不合适的
 %s
 %s
-- 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`, replyEvaluationHint(recent), replyKeyPointHint(p, points))
+- 你的发言必须符合深入讨论与方案贡献阶段的特点，不能偏离到其他阶段的内容`, replyEvaluationHint(recent), replyKeyPointHint(p, recent, points))
 	case containsAny(p.Phase, `总结`, `收尾`):
 		return replySummaryHint(p, recent, points, displayRole == "STRUCTURED")
 	default:
@@ -62,7 +62,7 @@ func replyOpeningHint(topic string, recent []types.HistoryItem) string {
 	if hasTimeAllocation {
 		timeAllocationHint = `
 【重要】前面已经有人提出了时间分配方案，你不需要再重复分配时间。你应该直接提出自己的分析框架和观点，或者对已有的框架进行补充、细化。`
-	} else if subQ := countSubQuestions(topic); subQ > 1 {
+	} else if subQ := countSubQuestions(topic); subQ > 1 && !slices.ContainsFunc(recent, func(m types.HistoryItem) bool { return guidesToNextKeyPoint(m.Content) }) {
 		perQ := int(math.Floor(9.0 / float64(subQ)))
 		if perQ < 1 {
 			perQ = 1
@@ -73,7 +73,7 @@ func replyOpeningHint(topic string, recent []types.HistoryItem) string {
 - 把约 10 分钟的自由讨论按小问切分：每个小问约 %d 分钟，留 1 分钟左右收尾确认一致结论。
 - 说明讨论顺序：按小问 1 → %d 依次进行。
 - 说完时间分配后，直接进入第 1 个小问，发表你自己的观点。`, subQ, perQ, subQ)
-	} else {
+	} else if !slices.ContainsFunc(recent, func(m types.HistoryItem) bool { return guidesToNextKeyPoint(m.Content) }) {
 		timeAllocationHint = `
 【关键：主动把控时间分配】现在还没人分配时间，你要主动跳出来把控讨论节奏：先数清题目有几个小问，把约 10 分钟按小问切分（留 1 分钟收尾确认结论），说明讨论顺序，然后直接进入第 1 个小问发表观点。`
 	}
@@ -97,10 +97,7 @@ func replyOpeningHint(topic string, recent []types.HistoryItem) string {
 			kind = `分析框架`
 		}
 		userContentHint = fmt.Sprintf(`
-【关键要求】用户（%s）提出了具体的%s："%s"。你必须针对这个具体内容进行回应：
-- **不能只说"我赞同"**，必须针对用户提出的具体内容进行分析、补充、细化或提出不同角度
-- **必须给出实质性反馈**，例如：分析这个路径/框架的合理性、补充遗漏的环节、提出优化建议、或从不同角度提出观点
-- 这是群面讨论，你必须回应用户提出的具体内容，不能忽略或简单附和`, m.SenderName, kind, m.Content)
+【同伴观点】用户候选人（%s）提出过具体%s："%s"。这只是讨论背景之一，可以在相关时回应，也可以分析其他候选人的观点或提出新角度；不要每轮点名，也不要求他改口或确认。`, m.SenderName, kind, m.Content)
 		break
 	}
 	return fmt.Sprintf(`
@@ -117,7 +114,7 @@ func replyOpeningHint(topic string, recent []types.HistoryItem) string {
 		timeAllocationHint, topicOrderHint, userContentHint, replyEvaluationHint(recent))
 }
 
-func replyKeyPointHint(p types.ReplyPayload, points []string) string {
+func replyKeyPointHint(p types.ReplyPayload, recent []types.HistoryItem, points []string) string {
 	if len(points) == 0 {
 		return ""
 	}
@@ -143,9 +140,15 @@ func replyKeyPointHint(p types.ReplyPayload, points []string) string {
 			return fmt.Sprintf(`
 【核心要点讨论状态】当前要点"%s"的讨论次数已达上限（10次）。这是最后一个要点，你要先推动大家就"%s"形成一个一致结论，再引导大家进行总结。`, current, current)
 		}
+		guideLine := "本阶段AI不得要求同伴修正观点。"
+		if p.KeyPointGuide && !userAlreadyGuided(recent, index+1) {
+			guideLine += "你是本场自我介绍顺序第一位的AI候选人，也是议程推进者；时间接近计划节点时可简短指出下一小问。"
+		} else {
+			guideLine += "不需要再做转题提示，直接贡献观点。"
+		}
 		return fmt.Sprintf(`
 【核心要点讨论状态】当前正在讨论要点"%s"（已讨论%s次，最多10次）。请继续针对这个要点提出观点和建议。
-- 如果大家在这个要点上有分歧，主动推动收敛：先摆出双方理由，再给出你的判断，推动形成一致结论，不要无限发散。`, current, jsNumber(p.KeyPointDiscussionCount))
+- %s无须等全员一致；如有新理由可以保留或更新个人判断。`, current, jsNumber(p.KeyPointDiscussionCount), guideLine)
 	}
 	if index < float64(len(points)) {
 		return fmt.Sprintf(`
