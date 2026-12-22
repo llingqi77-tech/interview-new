@@ -55,11 +55,11 @@ func proposesSummary(text string) bool {
 }
 
 func guidanceLead(text string) bool {
-	return containsAny(text, `接下来`, `现在`, `应该`, `进入`)
+	return containsAny(text, `接下来`, `现在`, `下面`, `应该`, `进入`, `推进`, `转到`, `开始`)
 }
 
 func guidesToNextKeyPoint(text string) bool {
-	return guidanceLead(text) && containsAny(text, `讨论`, `规划`, `设计`, `分析`)
+	return guidanceLead(text) && containsAny(text, `讨论`, `规划`, `设计`, `分析`, `小问`, `问题`, `第`)
 }
 
 func hasDecisionPath(content string) bool {

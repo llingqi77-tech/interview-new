@@ -334,6 +334,7 @@ func BuildReplyPayload(payload map[string]any, card *types.RoleCard) types.Reply
 		AllKeyPointsDiscussed:   payload["allKeyPointsDiscussed"] == true,
 		AllKeyPoints:            stringList(payload["allKeyPoints"]),
 		CurrentKeyPointIndex:    numberField(payload, "currentKeyPointIndex", 0),
+		KeyPointGuide:           payload["keyPointGuide"] == true,
 		VoiceMode:               payload["voiceMode"] == true,
 		SpeakerKind:             speakerKind,
 		Company:                 textField(payload, "company", ""),
