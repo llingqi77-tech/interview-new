@@ -85,9 +85,22 @@ func TestBuildHostPrompt(t *testing.T) {
 			prompt := BuildHostPrompt(types.ReplyPayload{
 				Card: analystCard(), Topic: `共享单车乱停问题`, JobTitle: `产品经理`, Phase: tt.phase,
 			})
-			checkPrompt(t, prompt, []string{`主持面试官`, `不发表任何业务观点，不评价候选人观点优劣`, tt.directive,
+   checkPrompt(t, prompt, []string{`主持面试官`, `不发表任何业务观点，不评价候选人观点优劣`, tt.directive,
 				`（还没有人发言）`, `只输出一行 JSON`, `"content": "你的台词"`, `"target": null`}, nil)
 		})
+	}
+}
+
+func TestFreeDiscussionRoleDutiesAreExplicit(t *testing.T) {
+	base := types.ReplyPayload{Phase: `深入讨论`, Topic: `题目`, AllKeyPoints: []string{`核心矛盾`, `策略`, `指标`, `风险`}}
+	for _, tt := range []struct{role, want string}{
+		{`STRUCTURED`, `议程推进者`},
+		{`AGGRESSIVE`, `观点与质疑者`},
+		{`DETAIL`, `落地补充者`},
+	} {
+		p := base; p.Card = types.RoleCard{ID: tt.role, Persona: types.RolePersona{ConflictLevel: map[string]string{`AGGRESSIVE`: `high`}[tt.role], CooperationLevel: map[string]float64{`STRUCTURED`: .7}[tt.role]}}
+		prompt := BuildReplyPrompt(p)
+		if !strings.Contains(prompt, tt.want) { t.Errorf("role %s missing duty %q", tt.role, tt.want) }
 	}
 }
 

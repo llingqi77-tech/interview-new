@@ -80,7 +80,10 @@ const RoomStage: React.FC<RoomStageProps> = ({
   const actions = useMemo(
     () => ({
       onSend: (text: string) => controller.sendTextMessage(text),
-      onVoiceInput: () => void controller.toggleRecording(),
+       onVoiceInput: () => {
+         if (snapshot.realtimeStatus === 'active' && snapshot.micOn) controller.stopContinuousVoice();
+         else void controller.toggleRecording();
+       },
       onTyping: () => controller.noteUserActivity(),
       onToggleCamera: () => controller.toggleCamera(),
       onToggleTextInput: () => setTextInputOpen((v) => !v),
