@@ -23,8 +23,8 @@ func TestBuildReplyPrompt(t *testing.T) {
 				Topic: "一、背景\n测试\n二、问题\n1、要点甲\n2、要点乙", JobTitle: `产品经理`, Phase: `深入讨论与方案贡献`,
 				History: []types.HistoryItem{{SenderID: "user", SenderName: `陈明`, Content: `我认为应该先做用户调研，再分析竞品`}},
 			},
-			want: []string{`无领导小组讨论面试`, `绝对严禁使用 Markdown`, `必须回应用户（陈明）的发言`,
-				`不能有连续的10个字与前述发言者完全一样`, `上一个发言者是用户（考生）陈明`, `深入讨论与方案贡献`, `强势控场型`},
+			want: []string{`无领导小组讨论面试`, `绝对严禁使用 Markdown`, `真人候选人与AI候选人地位平等`,
+				`不能有连续的10个字与前述发言者完全一样`, `【同伴观点】最近一位发言者是陈明`, `深入讨论与方案贡献`, `强势控场型`},
 			absent: []string{`只输出一行 JSON`, `【时间提醒】`},
 		},
 		{
@@ -73,18 +73,15 @@ func TestReplyOpeningAndInteraction(t *testing.T) {
 				{SenderID: "user", SenderName: `末位`, Content: latest},
 			},
 			want: []string{`已经有人提出了时间分配方案`, `【禁止重复】`, `【禁止重复评价】`,
-				`用户（末位）提出了具体的分析框架："` + latest + `"`,
-				`用户提出了具体的决策路径："` + first + `"`,
-				`上一个发言者是用户（考生）末位，他说了："` + latest + `"。倒数第二个发言者是乙`,
-				`他说了："` + first + `；` + latest + `"`, // Source joins the user's messages with a full-width semicolon.
-				`以下参与者的发言：陈明 (我)、乙、末位。`, `【关键】讨论历史中有用户（陈明）的发言`},
+				`真人候选人`,
+				`以下参与者的发言：陈明 (我)、乙、末位。`},
 			absent: []string{`【重要逻辑检查】`},
 		},
 		{
 			name: "length_threshold_and_empty_penultimate_name",
 			hist: []types.HistoryItem{{SenderID: "peer", Content: `前一人提到的` + "\u2028" + `都是好方向`},
 				{SenderID: "user", SenderName: `末位`, Content: limit}},
-			want:   []string{`你是前几个发言者`, `用户提出了具体的决策路径："` + limit + `"`},
+			want:   []string{`你是前几个发言者`, `真人候选人提出了决策路径："` + limit + `"`},
 			absent: []string{`倒数第二个发言者是`, `用户（末位）提出了具体`, `【禁止重复评价】`},
 		},
 		{

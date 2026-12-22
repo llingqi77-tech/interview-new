@@ -1,4 +1,4 @@
-import { proposesSummary } from './discourseSignals.ts';
+import { guidesToNextKeyPoint, proposesSummary } from './discourseSignals.ts';
 
 /**
  * 群面要点游标。
@@ -59,6 +59,26 @@ export class KeyPointTracker {
     } else {
       this.#index = this.#points.length;
     }
+    return true;
+  }
+
+  /**
+   * 倒计时逼近当前小问的计划节点时允许按讨论进度推进，避免十分钟结束仍卡在第一问。
+   * 仅认可明确点名下一小问的真人或候选人发言，避免泛泛提到“接下来分析”误跳题。
+   */
+  advanceOnAgendaSignal(content: string, phaseProgressRatio: number): boolean {
+    if (!this.isTracking || this.#index + 1 >= this.#points.length) return false;
+    const nextIndex = this.#index + 1;
+    const ordinal = nextIndex + 1;
+    const chinese = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'][ordinal] ?? String(ordinal);
+    const namesNext = new RegExp(`(?:第\\s*${ordinal}|第\\s*${chinese})\\s*(?:个)?\\s*小问|第\\s*${ordinal}\\s*问`).test(content);
+    const namesQuestion = /(?:下一问|下一个问题|下一小问|下一题)/.test(content);
+    if ((!namesNext && !namesQuestion) || !guidesToNextKeyPoint(content)) return false;
+    const countReady = this.#discussionCount >= 2;
+    const timeReady = phaseProgressRatio >= (0.12 + 0.78 * (nextIndex / this.#points.length));
+    if (!countReady && !timeReady) return false;
+    this.#index = nextIndex;
+    this.#discussionCount = 0;
     return true;
   }
 

@@ -6,8 +6,8 @@
 
 /** 是否在引导进入下一段/下一个要点（如「接下来我们讨论方案」） */
 export function guidesToNextKeyPoint(text: string): boolean {
-  const hasLead = ['接下来', '现在', '应该', '进入'].some((k) => text.includes(k));
-  const hasFollow = ['讨论', '规划', '设计', '分析'].some((k) => text.includes(k));
+  const hasLead = ['接下来', '现在', '下面', '应该', '进入', '推进', '转到', '开始'].some((k) => text.includes(k));
+  const hasFollow = ['讨论', '规划', '设计', '分析', '小问', '问题', '第'].some((k) => text.includes(k));
   return hasLead && hasFollow;
 }
 

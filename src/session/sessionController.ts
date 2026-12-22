@@ -1026,6 +1026,8 @@ export class SessionController {
         allKeyPointsDiscussed: this.keyPoints.allDiscussed,
         allKeyPoints: this.keyPoints.points,
         currentKeyPointIndex: this.keyPoints.index,
+        // 议程推进者 = 本场 roles 列表首位候选人，与固定自我介绍顺序一致；不含主持人。
+        keyPointGuide: speakerKind === 'candidate' && card.id === this.phaseConfig.openingOrder[1],
         voiceMode: this.isRealtimeVoiceActive() || this.snap.caps?.outputMode === 'qwen-tts',
         speakerKind,
         phaseRemainingMs: phaseRemainingMs(this.phaseRef, startedAt, this.format, this.phaseConfig),
@@ -1445,7 +1447,8 @@ export class SessionController {
 
   private maybeAdvanceKeyPoint(content: string): void {
     if (this.format !== 'lgd' || currentPhase(this.phaseRef, this.format, this.phaseConfig).id !== 'FREE_DISCUSSION') return;
-    if (!this.keyPoints.advanceIfReady(content)) return;
+    const progress = phaseProgress(this.phaseRef, Date.now(), this.format, this.phaseConfig);
+    if (!this.keyPoints.advanceOnAgendaSignal(content, progress) && !this.keyPoints.advanceIfReady(content)) return;
     this.store.set({ currentKeyPoint: this.keyPoints.current });
   }
 

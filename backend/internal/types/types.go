@@ -205,6 +205,7 @@ type ReplyPayload struct {
 	AllKeyPointsDiscussed   bool          `json:"allKeyPointsDiscussed,omitempty"`
 	AllKeyPoints            []string      `json:"allKeyPoints,omitempty"`
 	CurrentKeyPointIndex    float64       `json:"currentKeyPointIndex,omitempty"`
+	KeyPointGuide           bool          `json:"keyPointGuide,omitempty"`
 	VoiceMode               bool          `json:"voiceMode,omitempty"`
 	PhaseRemainingMs        *float64      `json:"phaseRemainingMs,omitempty"`
 	SpeakerKind             string        `json:"speakerKind,omitempty"` // candidate | host | interviewer

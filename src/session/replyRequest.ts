@@ -13,6 +13,7 @@ export interface ReplyRequestInput {
   allKeyPointsDiscussed: boolean;
   allKeyPoints: readonly string[];
   currentKeyPointIndex: number;
+  keyPointGuide?: boolean;
   voiceMode: boolean;
   speakerKind: SpeakerKind;
   phaseRemainingMs: number;
@@ -36,6 +37,7 @@ export function buildReplyParams(input: ReplyRequestInput): ReplyParams {
     allKeyPointsDiscussed: input.allKeyPointsDiscussed,
     allKeyPoints: [...input.allKeyPoints],
     currentKeyPointIndex: input.currentKeyPointIndex,
+    keyPointGuide: input.keyPointGuide,
     voiceMode: input.voiceMode,
     speakerKind: input.speakerKind,
     phaseRemainingMs: input.phaseRemainingMs,
