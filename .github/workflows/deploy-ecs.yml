@@ -177,16 +177,18 @@ jobs:
             Port ${{ secrets.SSH_PORT || 22 }}
             IdentityFile ~/.ssh/id_deploy
             StrictHostKeyChecking accept-new
+            ConnectTimeout 15
             ServerAliveInterval 30
+            ServerAliveCountMax 3
           EOF
           chmod 600 ~/.ssh/config
 
       - name: 同步编排文件
         run: |
           # compose/Caddyfile/部署脚本以仓库为准，避免机器上留着手改过的旧版本
-          scp docker-compose.yml Caddyfile ecs:$APP_DIR/
-          scp scripts/ecs/deploy.sh ecs:$APP_DIR/deploy.sh
-          ssh ecs "chmod +x $APP_DIR/deploy.sh"
+           timeout 60s scp docker-compose.yml Caddyfile ecs:$APP_DIR/
+           timeout 60s scp scripts/ecs/deploy.sh ecs:$APP_DIR/deploy.sh
+           timeout 30s ssh ecs "chmod +x $APP_DIR/deploy.sh"
 
 
       - uses: actions/download-artifact@v4
@@ -198,7 +200,7 @@ jobs:
         run: bash scripts/ecs/transfer-image.sh "${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }}" "${{ env.DEPLOY_SHA }}"
       - name: 执行部署（含健康检查与回滚）
         run: |
-          ssh ecs "$APP_DIR/deploy.sh ${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }} ${{ env.DEPLOY_SHA }}"
+           timeout 180s ssh ecs "$APP_DIR/deploy.sh ${{ needs.build.outputs.image_pull }}:${{ needs.build.outputs.tag }} ${{ env.DEPLOY_SHA }}"
 
       - name: 外部验证
         if: vars.PUBLIC_URL != ''
