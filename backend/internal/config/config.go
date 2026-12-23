@@ -53,8 +53,12 @@ var Groups = []Group{
 	{
 		ID:          "voice",
 		Title:       "语音",
-		Description: "实时识别与语音播报使用 StepFun；Qwen 可作为显式选择的兼容服务。密钥仅保存在服务端。",
+		Description: "真人识别可选 StepFun 或 MiniMax asr-1.0 分段流式 ASR；AI 播报走 Qwen TTS。密钥仅保存在服务端。",
 		Fields: []Field{
+			{Key: "ASR_PROVIDER", Label: "真人识别服务", Placeholder: "minimax", Hint: "默认 minimax；也可选 stepfun。MiniMax 会按停顿切段并流式回字"},
+			{Key: "MINIMAX_API_KEY", Label: "MiniMax API Key", Secret: true, Hint: "服务端密钥；申请 https://platform.minimax.io/"},
+			{Key: "MINIMAX_BASE_URL", Label: "MiniMax ASR Base URL", Placeholder: "https://api.minimax.io", Hint: "国际站用 api.minimax.io；国内账号按控制台地域填写"},
+			{Key: "MINIMAX_ASR_MODEL", Label: "MiniMax ASR 模型", Placeholder: "asr-1.0"},
 			{Key: "STEPFUN_API_KEY", Label: "API Key", Secret: true},
 			{Key: "TTS_PROVIDER", Label: "播报服务", Placeholder: "stepfun", Hint: "默认 stepfun；仅在 Qwen 凭证有效时选择 qwen"},
 			{Key: "STEPFUN_ASR_MODEL", Label: "识别模型", Placeholder: "stepaudio-2.5-asr"},

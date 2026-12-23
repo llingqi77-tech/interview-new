@@ -414,6 +414,11 @@ export class SessionController {
 
   async initRealtime(): Promise<void> {
     if (this.router || this.realtime || this.realtimeTried || this.finished || this.disposed) return;
+    if (this.snap.caps?.realtimeAvailable === false || this.snap.caps?.asrProvider === 'minimax') {
+      this.realtimeTried = true;
+      this.store.set({realtimeStatus:'fallback',recordingHint:'使用 MiniMax 分段流式语音识别'});
+      return;
+    }
     this.realtimeTried = true;
     const generation = this.realtimeGeneration;
     this.store.set({ realtimeStatus: 'connecting' });
@@ -1369,7 +1374,15 @@ export class SessionController {
     this.voice = voice;
     voice
       .init()
-      .then((caps) => this.store.set({ caps }))
+      .then((caps) => {
+        this.store.set({ caps });
+        if (caps.realtimeAvailable === false || caps.asrProvider === 'minimax') {
+          this.realtimeTried = true;
+          this.store.set({realtimeStatus:'fallback',recordingHint:'使用 MiniMax 分段流式语音识别'});
+        } else if (!this.realtimeTried && !this.finished && !this.disposed) {
+          void this.initRealtime();
+        }
+      })
       .catch(() => this.store.set({ caps: voice.getCapabilities() }));
     voice.onSpeakingChange((speaking) => this.onFallbackTtsChange(speaking));
   }

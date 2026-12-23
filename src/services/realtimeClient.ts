@@ -97,6 +97,8 @@ export interface RealtimeClientOptions {
   cooldownMs?: number;
   /** 重连退避序列，默认 [500,1000,2000]（0.5s→1s→2s，最多 3 次，上限对齐 4s 语义） */
   reconnectDelaysMs?: number[];
+  /** Proactively recycle serverless WS before the hosting function hard limit; 0 disables. */
+  maxSessionAgeMs?: number;
   /**
    * 初始建连（还没收到上游 session.created）失败后的重试间隔。
    * 首次失败即切到备用地址，之后主/备交替；耗尽才降级，避免服务重启/网络抖动把整场语音打掉。
@@ -269,6 +271,8 @@ export class RealtimeClient {
   /** 当前 response 的 AI 字幕是否已经完结（避免 transcript.done + text.done + response.done 三连重复） */
   private assistantDone = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionAgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private rotationRequested = false;
   private vadConfirmTimer: ReturnType<typeof setTimeout> | null = null;
   private lastBargeAt = -Infinity;
   private _state: RealtimeState = 'idle';
@@ -291,6 +295,7 @@ export class RealtimeClient {
       confirmWindowMs: opts.confirmWindowMs ?? 400,
       cooldownMs: opts.cooldownMs ?? 800,
       reconnectDelaysMs: opts.reconnectDelaysMs ?? [500, 1000, 2000],
+      maxSessionAgeMs: opts.maxSessionAgeMs ?? 240_000,
       initialRetryDelaysMs: opts.initialRetryDelaysMs ?? [400, 1000, 2000],
       handshakeTimeoutMs: opts.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
       fallbackUrl: opts.fallbackUrl ?? null,
@@ -329,6 +334,8 @@ export class RealtimeClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.sessionAgeTimer) { clearTimeout(this.sessionAgeTimer); this.sessionAgeTimer = null; }
+    this.rotationRequested = false;
     this.stopMic();
     this.playback.stop();
     if (this.ws) {
@@ -612,6 +619,16 @@ export class RealtimeClient {
       }
       this.inputText.clear();
       this.events.onReconnecting?.();
+      if (this.sessionAgeTimer) { clearTimeout(this.sessionAgeTimer); this.sessionAgeTimer = null; }
+      if (this.rotationRequested) {
+        this.rotationRequested = false;
+        this.reconnectAttempt = 0;
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (this.ws === ws && !this.disposed && !this.intentionalClose) void this.reconnectWithCredential(ws);
+        }, 100);
+        return;
+      }
       // 非主动断线：指数退避重连，耗尽即降级
       const delays = this.opts.reconnectDelaysMs;
       if (this.reconnectAttempt < delays.length) {
@@ -752,6 +769,10 @@ export class RealtimeClient {
         this.reconnectAttempt = 0;
         this.initialAttempt = 0;
         this.upstreamConfigured = true;
+        if (this.sessionAgeTimer) clearTimeout(this.sessionAgeTimer);
+        if (this.opts.maxSessionAgeMs > 0) {
+          this.sessionAgeTimer = setTimeout(() => this.rotateServerlessSession(), this.opts.maxSessionAgeMs);
+        }
         // A configured connection is usable even during reading/AI introduction.
         // Waiting for a muted microphone to start would leave the UI reconnecting forever.
         if (this.channel !== 'mouth') {
@@ -794,6 +815,31 @@ export class RealtimeClient {
     try { url = await this.opts.refreshUrl?.(url) ?? url; }
     catch { /* Bounded reconnect still handles a temporarily unavailable token endpoint. */ }
     if (this.ws === previous && !this.disposed && !this.intentionalClose) this.connect(url);
+  }
+
+  private rotateServerlessSession(): void {
+    if (this.disposed || this.intentionalClose || !this.ws || !this.upstreamConfigured) return;
+    // Preserve a pending utterance until its final transcript arrives. If the
+    // function is near its hard cap, the caller's normal reconnect recovery will
+    // still re-establish capture after the finalization window.
+    if (this.inputInFlight || this.inputSpeechActive || this.pendingInputs.size > 0) {
+      this.sessionAgeTimer = setTimeout(() => this.rotateServerlessSession(), 3000);
+      return;
+    }
+    const previous = this.ws;
+    this.rotationRequested = true;
+    this.stopMic();
+    this.upstreamConfigured = false;
+    this._state = 'connecting';
+    this.events.onReconnecting?.();
+    try { previous.close(); } catch { /* onclose starts a credential refresh */ }
+    // Some WS implementations can delay close callbacks; keep a bounded fallback.
+    this.reconnectTimer = setTimeout(() => {
+      if (this.rotationRequested && this.ws === previous && !this.disposed) {
+        this.rotationRequested = false;
+        void this.reconnectWithCredential(previous);
+      }
+    }, 500);
   }
 
   /** 字幕完结只上报一次：StepFun 可能同时发 transcript.done 与 text.done。 */
