@@ -120,6 +120,20 @@ GitHub 仓库 → Settings → Secrets and variables → Actions：
 
 用阿里云 ACR 时另需 Secret：`ACR_USERNAME`、`ACR_PASSWORD`。
 
+### 3.3.1 首次配置管理员令牌（ECS）
+
+`/admin` 使用 `SETTINGS_ADMIN_TOKEN` 写保护。生产环境未配置时，页面会显示令牌输入框，
+但不会允许网页自行创建服务器令牌。若你有仓库的 production Environment Secrets 管理权限：
+
+1. 在 GitHub 仓库打开 **Settings → Environments → production → Environment secrets**。
+2. 添加 Secret：`SETTINGS_ADMIN_TOKEN`。建议使用密码管理器生成至少 32 位随机值；不要将其写进仓库或聊天。
+3. 打开 **Actions → Configure server admin token → Run workflow**。
+4. 等 workflow 报告 `Admin token configured; app healthy` 后，访问 `/admin`，输入同一个令牌验证。
+5. 进入「语音」配置并填写 MiniMax Key。该 workflow 只更新 ECS 的 `/opt/interview/app.env`，权限保持 `600`，日志不打印令牌。
+
+该 workflow 还需要已有的 `SSH_HOST` / `SSH_USER` / `SSH_PRIVATE_KEY` 等部署 Secrets，
+并要求 `production` Environment 允许当前操作者运行。没有这些权限时请联系能管理 production secrets / ECS 的部署管理员。
+
 ### 3.4 首次部署
 
 GHCR 默认私有仓库。第一次拉取前要么把 package 设为 public，
