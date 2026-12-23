@@ -144,6 +144,13 @@ test('M7-P2: realtime-token 端点与不可用降级契约（fallback: push-to-t
   assert.ok(/\/api\/realtime-token/.test(probe), '设备检测未探测 realtime 凭证');
 });
 
+test('管理后台未配置 SETTINGS_ADMIN_TOKEN 时仍显示令牌输入框', () => {
+  const modal = read('src/components/SettingsModal.tsx');
+  assert.match(modal, /scope === 'admin'.*tokenRequired/);
+  assert.match(modal, /请输入部署环境中已配置的 SETTINGS_ADMIN_TOKEN/);
+  assert.match(modal, /不会在网页创建服务器令牌/);
+});
+
 test('M7-P2: StepFun 专有事件名只允许出现在适配层（供应商边界）', () => {
   const proprietary = ['speech_started', 'speech_stopped', 'input_audio_buffer', 'session.update', 'response.cancel'];
   const frontendFiles = [

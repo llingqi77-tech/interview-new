@@ -137,7 +137,10 @@ const SettingsModal: React.FC<SettingsModalProps> = (props) => {
   const dirtyKeys = useMemo(() => Object.keys(drafts), [drafts]);
   const needsToken = Boolean(authError) || Boolean(snapshot?.tokenRequired && !snapshot.authorized);
   const authMessage = authError ?? snapshot?.authReason ?? '需要管理令牌';
-  const showTokenInput = authTokenRequired || Boolean(snapshot?.tokenRequired);
+  // The admin page must always provide a way to enter a token. If the server has
+  // SETTINGS_ADMIN_TOKEN configured, the field verifies it; if not, this input
+  // makes the missing server-side prerequisite explicit instead of hiding it.
+  const showTokenInput = scope === 'admin' && (authTokenRequired || Boolean(snapshot?.tokenRequired) || Boolean(authError));
 
   /** 草稿优先，其次已保存值（非密钥项的 preview 就是原值） */
   const valueOf = (key: string) => drafts[key] ?? snapshot?.entries[key]?.preview ?? '';
@@ -381,7 +384,7 @@ const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                 </button>
               </div>
             ) : (
-              <div>请先在服务端配置 SETTINGS_ADMIN_TOKEN，或从本机 / 内网访问。</div>
+              <div>请输入部署环境中已配置的 SETTINGS_ADMIN_TOKEN。若尚未配置，需要先由部署管理员在服务器环境变量中设置；这里仅用于验证，不会在网页创建服务器令牌。</div>
             )}
           </div>
         )}
