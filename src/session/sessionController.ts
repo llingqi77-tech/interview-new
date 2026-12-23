@@ -1372,7 +1372,6 @@ export class SessionController {
   private startVoice(): void {
     const voice = new VoiceService();
     this.voice = voice;
-    this.store.set({realtimeStatus:'connecting'});
     voice
       .init()
       .then((caps) => {
