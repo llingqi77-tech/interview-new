@@ -54,8 +54,12 @@ jobs:
           token=$(printf '%s' "$token_b64" | base64 -d)
           unset token_b64
           cd /opt/interview
+          if grep -q '^SETTINGS_ADMIN_TOKEN=.' app.env 2>/dev/null; then
+            echo "SETTINGS_ADMIN_TOKEN already exists in app.env; preserving existing value."
+            exit 0
+          fi
           tmp=$(mktemp)
-          if [[ -f app.env ]]; then grep -v '^SETTINGS_ADMIN_TOKEN=' app.env > "$tmp" || true; fi
+          if [[ -f app.env ]]; then cat app.env > "$tmp"; fi
           printf 'SETTINGS_ADMIN_TOKEN=%s\n' "$token" >> "$tmp"
           install -o "$(stat -c %U app.env 2>/dev/null || id -un)" -m 600 "$tmp" app.env
           rm -f "$tmp"
