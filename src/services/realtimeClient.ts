@@ -208,23 +208,15 @@ export class RealtimeClient {
     const cfg = (await res.json()) as {
       token: string;
       model: string;
-      /** 部署提供的 HTTP/1.1-only WS 端口（生产 Caddy 的 8443） */
+      /** Legacy optional alternate route; only use when explicitly returned by a verified deployment. */
       ws_port?: number | string;
       ws_url?: string;
     };
     const sameOrigin = opts.wsUrl ?? defaultWsUrl(cfg.token);
-    const rawPort = typeof cfg.ws_port === 'number' ? cfg.ws_port : Number(cfg.ws_port);
-    const wsPort = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : null;
-    // 备用入口只在同源握手失败后使用；某些网络/浏览器组合会在 upgrade 阶段
-    // 被重置（Firefox 报 1006），换 Caddy 的 h1-only 端口能绕开。
-    const alternate =
-      !opts.wsUrl && wsPort && typeof window !== 'undefined' && window.location.protocol === 'https:'
-        ? defaultWsUrl(cfg.token, wsPort)
-        : null;
-    const direct = !opts.wsUrl ? configuredWsUrl(cfg.ws_url, cfg.token) : null;
-    const primary = direct ?? sameOrigin;
-    const fallbackUrl =
-      opts.wsFallbackUrl ?? (direct ? sameOrigin : alternate && alternate !== sameOrigin ? alternate : null);
+    // Public DNS names are Vercel aliases, so never infer an ECS-only port from the
+    // browser hostname. Only use an explicitly configured/verified WS URL as backup.
+    const primary = opts.wsUrl ?? sameOrigin;
+    const fallbackUrl = opts.wsFallbackUrl ?? (!opts.wsUrl ? configuredWsUrl(cfg.ws_url, cfg.token) : null);
     const refreshUrl = async (current: string) => {
       const next = await fetchFn(opts.tokenUrl ?? '/api/realtime-token', {method:'POST',signal:AbortSignal.timeout(8000)});
       if (!next.ok) throw new RealtimeUnavailableError('realtime credential refresh failed');

@@ -198,8 +198,8 @@ func TestRealtimeTokenIncludesWSPort(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("realtime-token: %d %v", code, m)
 	}
-	if got, ok := m["ws_port"].(float64); !ok || got != 8443 {
-		t.Fatalf("ws_port = %#v, want 8443", m["ws_port"])
+	if _, ok := m["ws_port"]; ok {
+		t.Fatalf("public alias must not receive ECS-only ws_port: %#v", m["ws_port"])
 	}
 }
 
@@ -218,8 +218,8 @@ func TestRealtimeTokenUsesBackendAuthority(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["ws_url"] != "wss://groupinterview.online:8443/api/realtime" {
-		t.Fatalf("backend WebSocket authority = %v", body["ws_url"])
+	if _, ok := body["ws_url"]; ok {
+		t.Fatalf("browser must use same-origin Vercel bridge, not backend authority: %v", body["ws_url"])
 	}
 }
 
