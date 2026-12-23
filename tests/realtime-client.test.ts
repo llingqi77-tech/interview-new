@@ -357,7 +357,7 @@ test('初始建连即失败：按 initialRetryDelaysMs 有界重试，耗尽后�
 });
 
 
-test('create：同源优先，凭证带 ws_port 时作为握手失败后的备用地址', async () => {
+test('create：只使用明确配置并验证过的备用 WS URL，不按 Vercel hostname 推导 ECS 端口', async () => {
   const hadWindow = 'window' in globalThis;
   const winDescriptor = hadWindow ? Object.getOwnPropertyDescriptor(globalThis, 'window') : null;
   Object.defineProperty(globalThis, 'window', {
@@ -376,11 +376,8 @@ test('create：同源优先，凭证带 ws_port 时作为握手失败后的备�
     assert.equal(h.urls[0], 'wss://interview.example/api/realtime?token=t.token.sig');
     h.sockets[0].drop();
     await sleep(5);
-    assert.equal(h.urls[1], 'wss://interview.example:8443/api/realtime?token=t.token.sig');
-    // 备用入口也失败 → 回到主地址，主/备交替耗尽重试
-    h.sockets[1].drop();
-    await sleep(5);
-    assert.equal(h.urls[2], 'wss://interview.example/api/realtime?token=t.token.sig');
+    assert.equal(h.urls[1], 'wss://interview.example/api/realtime?token=t.token.sig');
+    assert.equal(h.urls.some(url => url.includes(':8443/')), false);
     h.client.dispose();
   } finally {
     if (winDescriptor) Object.defineProperty(globalThis, 'window', winDescriptor);
@@ -486,8 +483,21 @@ test('muting releases the capture device and unmuting reacquires exactly one inp
 test('reconnect refreshes credentials for sessions longer than token lifetime',async()=>{
  let issued=0;
  const h=await makeClient({fetchFn:async()=>new Response(JSON.stringify({token:'token-'+(++issued),model:'step-audio-2-mini'})),reconnectDelaysMs:[1]});
- try{h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(25);
- assert.equal(issued,2);assert.match(h.urls[1],/token=token-2/)}finally{h.client.dispose()}
+  try{h.client.start();h.sockets[0].open();h.sockets[0].drop();await sleep(25);
+  assert.equal(issued,2);assert.match(h.urls[1],/token=token-2/)}finally{h.client.dispose()}
+ });
+test('serverless session proactively rotates before the Vercel duration limit',async()=>{
+ let issued=0;
+ const h=await makeClient({channel:'ear',maxSessionAgeMs:35,fetchFn:async()=>new Response(JSON.stringify({token:'rotation-'+(++issued),model:'step-audio-2-mini'}))});
+ try{
+  h.client.start();h.sockets[0].open();
+  await sleep(650);
+  assert.equal(h.sockets.length,2,'session should be replaced before the platform hard timeout');
+  assert.match(h.urls[1],/token=rotation-2/,'rotation refreshes the credential');
+  h.sockets[1].open();
+  assert.equal(h.frames.filter(x=>x==='__mic_started__').length,2,'microphone should resume on the new connection');
+  assert.ok(!h.events.log.includes('error:REALTIME_RECONNECT_FAILED'),'planned rotation should not exhaust retry/fallback');
+ }finally{h.client.dispose()}
 });
 test('dispose while refreshing a credential cannot resurrect the microphone',async()=>{
  let issued=0,resolve!: (r:Response)=>void;
@@ -558,13 +568,12 @@ test('muting unfinished input replaces that session rather than carrying stale a
 
 
 
-test('configured ECS authority is primary; failed direct handshake uses the frontend relay',async()=>{
+test('production public aliases use same-origin Vercel relay; ECS-only authority is never inferred from token',async()=>{
  const h=await makeClient({initialRetryDelaysMs:[1],fetchFn:async()=>new Response(JSON.stringify({token:'safe-token',model:'step-audio-2-mini',ws_url:'wss://groupinterview.online:8443/api/realtime'}))});
  try{
   h.client.start();
-  assert.equal(h.urls[0],'wss://groupinterview.online:8443/api/realtime?token=safe-token');
-  h.sockets[0].drop();await sleep(15);
-  assert.equal(h.urls[1],'/api/realtime?token=safe-token');
+  assert.equal(h.urls[0],'/api/realtime?token=safe-token');
+  assert.equal(h.urls.length,1);
  }finally{h.client.dispose()}
 });
 test('invalid configured realtime authority keeps the same-origin path',async()=>{

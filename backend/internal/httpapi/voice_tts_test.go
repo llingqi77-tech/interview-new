@@ -64,6 +64,39 @@ func TestManualRecording(t *testing.T) {
 	}
 }
 
+func TestMiniMaxASRMultipartStreamsDeltaAndDone(t *testing.T) {
+	t.Setenv("ASR_PROVIDER", "minimax")
+	t.Setenv("MINIMAX_API_KEY", "test-minimax-secret")
+	previous := http.DefaultClient
+	defer func() { http.DefaultClient = previous }()
+	var seenModel, seenStream, seenName, seenAuth string
+	http.DefaultClient = &http.Client{Transport: voiceTransport(func(r *http.Request) (*http.Response, error) {
+		seenAuth = r.Header.Get("Authorization")
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		seenModel, seenStream, seenName = r.FormValue("model"), r.FormValue("stream"), r.MultipartForm.File["file"][0].Filename
+		body := "data: {\"index\":0,\"delta\":\"你好，\",\"finish\":false}\n\ndata: {\"index\":1,\"delta\":\"世界。\",\"finish\":false}\n\ndata: {\"index\":2,\"delta\":\"\",\"finish\":true,\"duration\":1.2}\n\n"
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	s := &Server{Config: config.NewStore(""), Limiter: hot.NewLimiter()}
+	// Minimal complete WebM container signature for route/multipart contract testing.
+	audio := base64.StdEncoding.EncodeToString(append([]byte{0x1a, 0x45, 0xdf, 0xa3}, []byte("valid-webm-sample")...))
+	w := httptest.NewRecorder()
+	s.handleASR(w, httptest.NewRequest(http.MethodPost, "/api/asr", strings.NewReader(`{"audio":"`+audio+`","format":{"type":"webm"},"language":"zh"}`)))
+	if w.Code != 200 {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{"event: delta", `"delta":"你好，"`, `"delta":"世界。"`, "event: done", `"text":"你好，世界。"`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("response missing %q: %s", want, w.Body.String())
+		}
+	}
+	if seenModel != "asr-1.0" || seenStream != "true" || seenName != "segment.webm" || seenAuth != "Bearer test-minimax-secret" {
+		t.Fatalf("bad upstream request model=%s stream=%s name=%s auth=%s", seenModel, seenStream, seenName, seenAuth)
+	}
+}
+
 func TestRoleVoicesReachGatewayAndCacheSeparately(t *testing.T) {
 	t.Setenv("OPENAI_NEXT_API_KEY", "test")
 	previous := http.DefaultClient

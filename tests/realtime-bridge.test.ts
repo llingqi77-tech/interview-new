@@ -20,4 +20,23 @@ test('bridge rejects a missing credential before connecting upstream',async()=>{
  try{const r=await fetch('http://127.0.0.1:'+(bridge.address() as AddressInfo).port+'/api/realtime');assert.equal(r.status,401)}finally{bridge.close()}
 });
 
-
+test('bridge preserves ordered speech frames across a temporarily slow client',async()=>{
+ const upstream=http.createServer();const wss=new WebSocketServer({server:upstream});
+ wss.on('connection',ws=>{ws.on('message',async(data,binary)=>{if(data.toString()==='pause'){await new Promise(r=>setTimeout(r,350));return}ws.send(data,{binary})})});
+ upstream.listen(0,'127.0.0.1');await once(upstream,'listening');
+ const bridge=createRealtimeBridge({upstreamBase:'ws://127.0.0.1:'+(upstream.address() as AddressInfo).port});
+ bridge.listen(0,'127.0.0.1');await once(bridge,'listening');
+ const client=new WebSocket('ws://127.0.0.1:'+(bridge.address() as AddressInfo).port+'/api/realtime?token=test-token');
+ try{
+  await once(client,'open');
+  const received:string[]=[];
+  const allFrames=new Promise<void>((resolve,reject)=>{
+   client.on('message',data=>{received.push(data.toString());if(received.length===80)resolve()});
+   client.once('close',(code,reason)=>reject(new Error(`bridge closed ${code} ${reason.toString()}`)));
+  });
+  client.send('pause');
+  for(let i=0;i<80;i++)client.send('frame-'+i);
+  await Promise.race([allFrames,new Promise((_,reject)=>setTimeout(()=>reject(new Error('timed out forwarding queued frames')),3000))]);
+  assert.deepEqual(received,['pause',...Array.from({length:80},(_,i)=>'frame-'+i)]);
+ }finally{client.terminate();for(const s of wss.clients)s.terminate();bridge.closeAllConnections();bridge.close();wss.close();upstream.close()}
+});

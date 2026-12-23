@@ -58,6 +58,7 @@ class MockAudioSource {
 
 class MockAudioContext {
   static sources: MockAudioSource[] = [];
+  static loud = true;
   async decodeAudioData(_data: ArrayBuffer) {
     return { duration: 0.01, getChannelData: () => new Float32Array(240) };
   }
@@ -74,6 +75,10 @@ class MockAudioContext {
     const s = new MockAudioSource();
     MockAudioContext.sources.push(s);
     return s;
+  }
+  createMediaStreamSource(_stream: unknown) { return { connect() {} }; }
+  createAnalyser() {
+    return { fftSize: 512, getByteTimeDomainData: (data: Uint8Array) => data.fill(MockAudioContext.loud ? 150 : 128) };
   }
   async close() {}
 }
@@ -94,7 +99,7 @@ class MockMediaRecorder {
   }
   stop() {
     this.state = 'inactive';
-    this.ondataavailable?.({ data: new Blob(['audio-bytes']) });
+    this.ondataavailable?.({ data: new Blob([new Uint8Array(900)]) });
     this.onstop?.();
   }
 }
@@ -112,6 +117,7 @@ function installBrowserMocks() {
 beforeEach(() => {
   MockWebSocket.instances = [];
   MockAudioContext.sources = [];
+  MockAudioContext.loud = true;
   MockMediaRecorder.instances = [];
   installBrowserMocks();
 });
@@ -154,6 +160,49 @@ test('TC-10: 凭证可用时保持 StepFun 模式', async () => {
   const caps = await voice.init();
   assert.equal(caps.inputMode, 'stepfun-asr');
   assert.equal(caps.outputMode, 'qwen-tts');
+});
+
+test('MiniMax ASR provider probe selects segmented ASR without StepFun realtime', async () => {
+  let posts=0;
+  globalThis.fetch=(async(url:string)=>{posts++;return new Response(JSON.stringify({provider:'minimax',model:'asr-1.0',segmented:true,realtime:false}),{status:200})}) as any;
+  const voice=new VoiceService({inputMode:'stepfun-asr',outputMode:'text-only'});
+  const caps=await voice.init();
+  assert.equal(caps.inputMode,'minimax-asr');
+  assert.equal(caps.asrProvider,'minimax');
+  assert.equal(caps.realtimeAvailable,false);
+  assert.equal(posts,1);
+});
+
+test('MiniMax VAD segments stream delta text then merge final segments in order', async () => {
+  let calls=0;
+  const payloads:string[]=[];
+  globalThis.fetch=(async(url:string,init?:any)=>{
+    if(String(url)==='/api/asr'){
+      calls++;payloads.push(JSON.parse(init.body).audio);
+      const word=calls===1?'第一段观点':'第二段补充';
+      return new Response(`event: delta\ndata: ${JSON.stringify({delta:word})}\n\nevent: done\ndata: ${JSON.stringify({text:word})}\n\n`,{status:200,headers:{'Content-Type':'text/event-stream'}});
+    }
+    return new Response(JSON.stringify({provider:'minimax',model:'asr-1.0',segmented:true,realtime:false}),{status:200});
+  }) as any;
+  const voice=new VoiceService({inputMode:'minimax-asr',outputMode:'text-only'});
+  const partials:string[]=[];let final='';
+  await voice.startAsr(text=>partials.push(text),text=>{final=text});
+  const poll=setInterval(()=>{},1000);
+  try{
+    // Exercise two utterance/silence cycles so the VAD closes two complete container segments.
+    for (let segment = 0; segment < 2; segment++) {
+      MockAudioContext.loud=true;
+      await new Promise(resolve=>setTimeout(resolve,1050));
+      MockAudioContext.loud=false;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    const result=await voice.stopAsr();
+    assert.ok(calls>=2,`expected multiple VAD segments, got ${calls}`);
+    assert.ok(payloads.every(Boolean));
+    assert.ok(partials.length>=2,'SSE deltas should update the live subtitle');
+    assert.match(result,/第一段观点/);assert.match(result,/第二段补充/);
+    assert.equal(final,result);
+  }finally{clearInterval(poll);voice.dispose()}
 });
 
 // ---------- TC-12：TTS 流式协议 ----------
@@ -549,5 +598,3 @@ test('streaming PCM interruption snapshots the prefix without completing unrecei
  assert.equal(heard.at(-1),atStop,'a cancelled stream must not certify the full draft');
  voice.dispose();
 });
-
-

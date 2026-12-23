@@ -9,7 +9,7 @@ import { SpokenPrefix } from './spokenPrefix.ts';
  * 任何语音服务环节失败均自动降级，不阻断群面进行。
  */
 
-export type InputMode = 'stepfun-asr' | 'webspeech' | 'text';
+export type InputMode = 'stepfun-asr' | 'minimax-asr' | 'webspeech' | 'text';
 export type OutputMode = 'qwen-tts' | 'webspeech-tts' | 'text-only';
 export interface VoiceCapabilities {
   inputMode: InputMode;
@@ -18,6 +18,8 @@ export interface VoiceCapabilities {
   hasSpeechSynthesis: boolean;
   hasMediaDevices: boolean;
   isIOS: boolean;
+  asrProvider?: 'minimax' | 'stepfun' | 'whisper';
+  realtimeAvailable?: boolean;
   note?: string;
 }
 
@@ -151,11 +153,24 @@ export class VoiceService {
   /** ASR 代数：cancelAsr / realtime 接管后，在途 getUserMedia 不得再启动录音 */
   private asrGeneration = 0;
 
-  // StepFun ASR 录音
+  // StepFun / MiniMax ASR 录音
   private mediaRecorder: MediaRecorder | null = null;
   private audioChunks: Blob[] = [];
   private asrFormat: Record<string, unknown> = {};
   private mediaStream: MediaStream | null = null;
+  private asrAudioContext: AudioContext | null = null;
+  private asrAnalyser: AnalyserNode | null = null;
+  private asrVadTimer: ReturnType<typeof setInterval> | null = null;
+  private asrSegmentQueue: Blob[] = [];
+  private asrSegmentBusy = false;
+  private asrSegmentFinals: string[] = [];
+  private asrPartialText = '';
+  private asrSilenceMs = 0;
+  private asrVoiceMs = 0;
+  private asrMimeType = 'audio/webm';
+  private asrSegmentStopping = false;
+  private asrSegmentStopPromise: Promise<void> | null = null;
+  private asrStopping = false;
 
   // Qwen TTS 播放（/api/tts 代理 PCM SSE 流）
   private ttsReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -204,6 +219,10 @@ export class VoiceService {
         const res = await fetch('/api/asr-token', { method: 'POST', signal: AbortSignal.timeout(8000) });
         if (!res.ok) {
           this.setInputMode(this.caps.hasWebSpeech ? 'webspeech' : 'text');
+        } else {
+          const config = await res.json() as {provider?:'minimax'|'stepfun'|'whisper';realtime?:boolean;segmented?:boolean};
+          this.caps = {...this.caps,asrProvider:config.provider??'stepfun',realtimeAvailable:config.realtime!==false};
+          if (config.provider === 'minimax') this.setInputMode('minimax-asr');
         }
       } catch {
         this.setInputMode(this.caps.hasWebSpeech ? 'webspeech' : 'text');
@@ -223,6 +242,7 @@ export class VoiceService {
       }
     }
     this.caps = { ...this.caps, inputMode: this.inputMode, outputMode: this.outputMode };
+    this.caps = {...this.caps,inputMode:this.inputMode,outputMode:this.outputMode};
     return this.caps;
   }
 
@@ -255,7 +275,7 @@ export class VoiceService {
 
   // ==================== 语音输入 ====================
 
-  /** 开始语音识别（主路径 StepFun ASR；兜底 Web Speech） */
+  /** 开始 ASR；MiniMax 使用 VAD 短段 + SSE delta，StepFun 兼容旧路径。 */
   async startAsr(onPartial: (text: string) => void, onFinal: (text: string) => void): Promise<void> {
     // 同一时刻只允许一条录音/识别链；realtime 接管时由 cancelAsr 作废
     this.cancelAsr();
@@ -269,6 +289,10 @@ export class VoiceService {
     }
     if (this.inputMode === 'text') {
       return; // 纯文字模式：无 ASR
+    }
+    if (this.inputMode === 'minimax-asr') {
+      await this.startMiniMaxRecording(generation, onPartial, onFinal);
+      return;
     }
     // StepFun ASR：先录音，停止时一次性提交
     try {
@@ -305,12 +329,174 @@ export class VoiceService {
     }
   }
 
+  private async startMiniMaxRecording(
+    generation: number,
+    onPartial: (text: string) => void,
+    onFinal: (text: string) => void,
+  ): Promise<void> {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (generation !== this.asrGeneration) { stream.getTracks().forEach(track => track.stop()); return; }
+      this.mediaStream = stream;
+      this.audioChunks = [];
+      this.asrSegmentQueue = [];
+      this.asrSegmentFinals = [];
+      this.asrPartialText = '';
+      this.asrSilenceMs = 0;
+      this.asrVoiceMs = 0;
+      const candidates = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
+      const mime = typeof MediaRecorder.isTypeSupported === 'function'
+        ? candidates.find(type => MediaRecorder.isTypeSupported(type)) ?? '' : '';
+      this.asrMimeType = mime || 'audio/webm';
+      const chosen = mime;
+      this.asrFormat = chosen.includes('mp4') ? { type: 'm4a' } : chosen.includes('ogg') ? { type: 'ogg' } : { type: 'webm' };
+      this.asrStopping = false;
+      this.audioChunks = [];
+      this.listening = true;
+      this.startMiniMaxRecorder(stream, generation);
+      this.asrAudioContext = new AudioContext();
+      if (this.asrAudioContext.state === 'suspended') await this.asrAudioContext.resume();
+      const source = this.asrAudioContext.createMediaStreamSource(stream);
+      this.asrAnalyser = this.asrAudioContext.createAnalyser();
+      this.asrAnalyser.fftSize = 512;
+      source.connect(this.asrAnalyser);
+      const samples = new Uint8Array(this.asrAnalyser.fftSize);
+      this.asrVadTimer = setInterval(() => {
+        if (generation !== this.asrGeneration || this.asrStopping || !this.listening || !this.asrAnalyser) return;
+        this.asrAnalyser.getByteTimeDomainData(samples);
+        let sum = 0;
+        for (let i = 0; i < samples.length; i++) { const value = (samples[i] - 128) / 128; sum += value * value; }
+        const rms = Math.sqrt(sum / samples.length);
+        if (rms > 0.018) { this.asrVoiceMs += 200; this.asrSilenceMs = 0; }
+        else if (this.asrVoiceMs > 0) this.asrSilenceMs += 200;
+        const segmentMs = this.asrVoiceMs + this.asrSilenceMs;
+        if ((this.asrSilenceMs >= 800 && segmentMs >= 500) || segmentMs >= 12_000) {
+          if (this.mediaRecorder?.state === 'recording') this.cutMiniMaxSegment();
+        }
+      }, 200);
+    } catch {
+      if (generation !== this.asrGeneration) return;
+      this.mediaStream?.getTracks().forEach(track => track.stop());
+      this.mediaStream = null;
+      const fallback: InputMode = this.caps.hasWebSpeech ? 'webspeech' : 'text';
+      this.setInputMode(fallback);
+      if (fallback === 'webspeech') this.startWebSpeech(onPartial, onFinal);
+    }
+  }
+
+  private cutMiniMaxSegment(): void {
+    if (!this.mediaRecorder || this.mediaRecorder.state !== 'recording' || this.asrVoiceMs < 300 || this.asrSegmentStopping) {
+      this.asrVoiceMs = 0; this.asrSilenceMs = 0; return;
+    }
+    this.asrVoiceMs = 0;
+    this.asrSilenceMs = 0;
+    this.stopMiniMaxSegmentAndContinue();
+  }
+
+  private startMiniMaxRecorder(stream: MediaStream, generation: number): void {
+    if (generation !== this.asrGeneration || this.asrStopping || !this.listening) return;
+    const recorder = this.asrMimeType ? new MediaRecorder(stream, { mimeType: this.asrMimeType }) : new MediaRecorder(stream);
+    this.mediaRecorder = recorder;
+    this.audioChunks = [];
+    recorder.ondataavailable = event => { if (event.data.size > 0) this.audioChunks.push(event.data); };
+    recorder.start(200);
+  }
+
+  private stopMiniMaxSegmentAndContinue(): void {
+    const recorder = this.mediaRecorder;
+    if (!recorder || recorder.state !== 'recording' || this.asrSegmentStopping) return;
+    this.asrSegmentStopping = true;
+    const stopped = new Promise<void>(resolve => {
+      recorder.onstop = () => {
+        this.mediaRecorder = null;
+        const chunks = this.audioChunks.splice(0, this.audioChunks.length);
+        const blob = new Blob(chunks, { type: recorder.mimeType || this.asrMimeType });
+        if (blob.size > 500) this.enqueueMiniMaxSegment(blob);
+        this.asrSegmentStopping = false;
+        if (!this.asrStopping && this.listening && this.mediaStream) {
+          this.startMiniMaxRecorder(this.mediaStream, this.asrGeneration);
+        }
+        resolve();
+      };
+      try { recorder.stop(); } catch { this.asrSegmentStopping = false; this.mediaRecorder = null; resolve(); }
+    });
+    this.asrSegmentStopPromise = stopped;
+    void stopped.finally(() => { if (this.asrSegmentStopPromise === stopped) this.asrSegmentStopPromise = null; });
+  }
+
+  private enqueueMiniMaxSegment(blob: Blob): void {
+    if (blob.size < 500) return;
+    this.asrSegmentQueue.push(blob);
+    if (!this.asrSegmentBusy) void this.drainMiniMaxSegments();
+  }
+
+  private async drainMiniMaxSegments(): Promise<void> {
+    this.asrSegmentBusy = true;
+    try {
+      while (this.asrSegmentQueue.length) {
+        const segment = this.asrSegmentQueue.shift()!;
+        try {
+          const text = await this.submitMiniMaxSegment(segment);
+          if (text.trim()) {
+            this.asrSegmentFinals.push(text.trim());
+            this.asrPartialText = this.asrSegmentFinals.join(' ');
+            this.asrOnPartial?.(this.asrPartialText);
+          }
+        } catch (error) { console.error('MiniMax ASR segment failed:', error); }
+      }
+    } finally { this.asrSegmentBusy = false; }
+  }
+
+  private async submitMiniMaxSegment(blob: Blob): Promise<string> {
+    const body = JSON.stringify({ audio: arrayBufferToBase64(await blob.arrayBuffer()), format: this.asrFormat, language: 'zh' });
+    const response = await fetch('/api/asr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(45_000) });
+    if (!response.ok || !response.body) throw new Error(`MiniMax ASR HTTP ${response.status}`);
+    let delta = '';
+    await readSseStream(response.body, (event, data) => {
+      if (event === 'delta' && typeof data.delta === 'string') {
+        delta += data.delta;
+        const current = [...this.asrSegmentFinals, delta].filter(Boolean).join(' ');
+        this.asrOnPartial?.(current);
+      } else if (event === 'error') throw new Error(String(data.message ?? 'MiniMax ASR error'));
+    });
+    return delta;
+  }
+
+  private async stopMiniMaxRecording(onFinal: (text: string) => void): Promise<string> {
+    this.asrStopping = true;
+    if (this.asrVadTimer) clearInterval(this.asrVadTimer);
+    this.asrVadTimer = null;
+    this.asrAnalyser = null;
+    if (this.asrSegmentStopPromise) await this.asrSegmentStopPromise;
+    const recorder = this.mediaRecorder;
+    if (recorder) await new Promise<void>(resolve => { recorder.onstop = () => resolve(); if (recorder.state !== 'inactive') recorder.stop(); else resolve(); });
+    const tail = new Blob(this.audioChunks, { type: recorder?.mimeType || this.asrMimeType });
+    this.audioChunks = [];
+    if (tail.size > 500) this.asrSegmentQueue.push(tail);
+    this.mediaRecorder = null;
+    this.mediaStream?.getTracks().forEach(track => track.stop());
+    this.mediaStream = null;
+    if (!this.asrSegmentBusy) void this.drainMiniMaxSegments();
+    while (this.asrSegmentBusy || this.asrSegmentQueue.length) await new Promise(resolve => setTimeout(resolve, 50));
+    this.listening = false;
+    const finalText = this.asrSegmentFinals.join(' ').trim();
+    onFinal(finalText);
+    this.asrSegmentStopPromise = null;
+    this.asrSegmentStopping = false;
+    this.asrStopping = false;
+    return finalText;
+  }
+
   /**
    * 取消在途 ASR：停止录音/识别、回收 MediaStream，不提交音频。
    * realtime 耳会话建好后必须调用，否则两路同时转写、麦克风常亮。
    */
   cancelAsr(): void {
     this.asrGeneration += 1;
+    if (this.asrVadTimer) clearInterval(this.asrVadTimer);
+    this.asrVadTimer = null;
+    this.asrStopping = true;
+    this.asrSegmentQueue = [];
     this.asrOnPartial = null;
     this.asrOnFinal = null;
     this.listening = false;
@@ -356,6 +542,10 @@ export class VoiceService {
       });
       this.cancelAsr();
       return '';
+    }
+    if (this.inputMode === 'minimax-asr') {
+      if (this.asrVoiceMs >= 300) this.stopMiniMaxSegmentAndContinue();
+      return this.stopMiniMaxRecording(this.asrOnFinal ?? (() => undefined));
     }
     if (this.inputMode !== 'stepfun-asr' || !this.mediaRecorder) {
       // 没有可提交录音也必须让在途 getUserMedia 失效：否则用户点“停止”后
@@ -806,4 +996,3 @@ function splitForQwenTts(text: string, maxChars: number): string[] {
   }
   return chunks;
 }
-
