@@ -43,8 +43,21 @@ func (s *Server) handleASRToken(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	provider := strings.ToLower(strings.TrimSpace(s.getenv("ASR_PROVIDER")))
+	if provider == "minimax" || (provider == "" && strings.TrimSpace(s.getenv("MINIMAX_API_KEY")) != "") {
+		if strings.TrimSpace(s.getenv("MINIMAX_API_KEY")) == "" {
+			httpx.JSON(w, 503, map[string]any{"error": "MINIMAX_ASR_NOT_CONFIGURED", "message": "服务端未配置 MINIMAX_API_KEY", "fallback": "webspeech"})
+			return
+		}
+		model := strings.TrimSpace(s.getenv("MINIMAX_ASR_MODEL"))
+		if model == "" {
+			model = "asr-1.0"
+		}
+		httpx.JSON(w, 200, map[string]any{"provider": "minimax", "model": model, "segmented": true, "realtime": false})
+		return
+	}
 	if strings.TrimSpace(s.getenv("OPENAI_NEXT_API_KEY")) != "" {
-		httpx.JSON(w, 200, map[string]any{"model": "whisper-1"})
+		httpx.JSON(w, 200, map[string]any{"provider": "whisper", "model": "whisper-1"})
 		return
 	}
 	key := s.stepfunKey()
@@ -75,8 +88,16 @@ func (s *Server) handleASR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gatewayKey := strings.TrimSpace(s.getenv("OPENAI_NEXT_API_KEY"))
+	miniMaxKey := strings.TrimSpace(s.getenv("MINIMAX_API_KEY"))
+	provider := strings.ToLower(strings.TrimSpace(s.getenv("ASR_PROVIDER")))
 	key := s.stepfunKey()
-	if key == "" && gatewayKey == "" {
+	miniMaxSelected := provider == "minimax" || (provider == "" && miniMaxKey != "")
+	if miniMaxSelected {
+		if miniMaxKey == "" {
+			httpx.JSON(w, 503, map[string]any{"error": "MINIMAX_ASR_NOT_CONFIGURED", "message": "语音识别不可用", "fallback": "webspeech"})
+			return
+		}
+	} else if key == "" && gatewayKey == "" {
 		httpx.JSON(w, 503, map[string]any{
 			"error":    "STEPFUN_NOT_CONFIGURED",
 			"message":  "语音识别不可用，将降级为浏览器语音/文字",
@@ -101,6 +122,10 @@ func (s *Server) handleASR(w http.ResponseWriter, r *http.Request) {
 	}
 	if limit := s.Limiter.Check(httpx.ClientIP(r), sessionKey, 0); !limit.Allowed {
 		httpx.JSON(w, 429, map[string]any{"error": "rate_limited", "reason": limit.Reason, "retry_after_ms": limit.RetryAfterMs})
+		return
+	}
+	if miniMaxSelected {
+		s.transcribeMiniMax(w, r, miniMaxKey, audio, body)
 		return
 	}
 	if gatewayKey != "" {
