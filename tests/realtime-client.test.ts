@@ -357,7 +357,7 @@ test('初始建连即失败：按 initialRetryDelaysMs 有界重试，耗尽后�
 });
 
 
-test('create：同源优先，凭证带 ws_port 时作为握手失败后的备用地址', async () => {
+test('create：只使用明确配置并验证过的备用 WS URL，不按 Vercel hostname 推导 ECS 端口', async () => {
   const hadWindow = 'window' in globalThis;
   const winDescriptor = hadWindow ? Object.getOwnPropertyDescriptor(globalThis, 'window') : null;
   Object.defineProperty(globalThis, 'window', {
@@ -376,11 +376,8 @@ test('create：同源优先，凭证带 ws_port 时作为握手失败后的备�
     assert.equal(h.urls[0], 'wss://interview.example/api/realtime?token=t.token.sig');
     h.sockets[0].drop();
     await sleep(5);
-    assert.equal(h.urls[1], 'wss://interview.example:8443/api/realtime?token=t.token.sig');
-    // 备用入口也失败 → 回到主地址，主/备交替耗尽重试
-    h.sockets[1].drop();
-    await sleep(5);
-    assert.equal(h.urls[2], 'wss://interview.example/api/realtime?token=t.token.sig');
+    assert.equal(h.urls[1], 'wss://interview.example/api/realtime?token=t.token.sig');
+    assert.equal(h.urls.some(url => url.includes(':8443/')), false);
     h.client.dispose();
   } finally {
     if (winDescriptor) Object.defineProperty(globalThis, 'window', winDescriptor);
@@ -558,13 +555,12 @@ test('muting unfinished input replaces that session rather than carrying stale a
 
 
 
-test('configured ECS authority is primary; failed direct handshake uses the frontend relay',async()=>{
+test('configured ECS authority on a public alias is ignored; use same-origin Vercel relay',async()=>{
  const h=await makeClient({initialRetryDelaysMs:[1],fetchFn:async()=>new Response(JSON.stringify({token:'safe-token',model:'step-audio-2-mini',ws_url:'wss://groupinterview.online:8443/api/realtime'}))});
  try{
   h.client.start();
-  assert.equal(h.urls[0],'wss://groupinterview.online:8443/api/realtime?token=safe-token');
-  h.sockets[0].drop();await sleep(15);
-  assert.equal(h.urls[1],'/api/realtime?token=safe-token');
+  assert.equal(h.urls[0],'/api/realtime?token=safe-token');
+  assert.equal(h.urls.length,1);
  }finally{h.client.dispose()}
 });
 test('invalid configured realtime authority keeps the same-origin path',async()=>{
