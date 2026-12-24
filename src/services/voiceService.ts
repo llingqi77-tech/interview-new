@@ -200,7 +200,6 @@ export class VoiceService {
   private asrSegmentQueue: Blob[] = [];
   private asrSegmentBusy = false;
   private asrSegmentFinals: string[] = [];
-  private asrSegmentOffsets: number[] = [];
   private asrPartialText = '';
   private asrSilenceMs = 0;
   private asrVoiceMs = 0;
@@ -378,7 +377,6 @@ export class VoiceService {
       this.audioChunks = [];
       this.asrSegmentQueue = [];
       this.asrSegmentFinals = [];
-      this.asrSegmentOffsets = [];
       this.asrPartialText = '';
       this.asrSilenceMs = 0;
       this.asrVoiceMs = 0;
@@ -409,7 +407,7 @@ export class VoiceService {
         else if (this.asrVoiceMs > 0) this.asrSilenceMs += 200;
         const segmentMs = this.asrVoiceMs + this.asrSilenceMs;
         if ((this.asrSilenceMs >= 800 && segmentMs >= 500) || segmentMs >= 12_000) {
-          if (this.mediaRecorder?.state === 'recording') this.markMiniMaxSegment();
+          if (this.mediaRecorder?.state === 'recording') this.cutMiniMaxSegment();
         }
       }, 200);
     } catch {
@@ -422,26 +420,44 @@ export class VoiceService {
     }
   }
 
-  private markMiniMaxSegment(): void {
-    if (!this.mediaRecorder || this.mediaRecorder.state !== 'recording' || this.asrVoiceMs < 300) {
+  private cutMiniMaxSegment(): void {
+    if (!this.mediaRecorder || this.mediaRecorder.state !== 'recording' || this.asrVoiceMs < 300 || this.asrSegmentStopping) {
       this.asrVoiceMs = 0; this.asrSilenceMs = 0; return;
     }
-    // Keep recording one complete container. MiniMax rejects MediaRecorder
-    // continuation chunks whose duration metadata is absent (duration=N/A).
-    // The pause boundary is retained for future segment-level upload once the
-    // browser has a complete file; the current request is submitted on stop.
-    this.asrSegmentOffsets.push(this.audioChunks.length);
     this.asrVoiceMs = 0;
     this.asrSilenceMs = 0;
-    this.asrSegmentStopping = false;
+    this.stopMiniMaxSegmentAndContinue();
   }
 
-  private startMiniMaxRecorder(stream: MediaStream, _generation: number): void {
+  private startMiniMaxRecorder(stream: MediaStream, generation: number): void {
+    if (generation !== this.asrGeneration || this.asrStopping || !this.listening) return;
     const recorder = this.asrMimeType ? new MediaRecorder(stream, { mimeType: this.asrMimeType }) : new MediaRecorder(stream);
     this.mediaRecorder = recorder;
     this.audioChunks = [];
     recorder.ondataavailable = event => { if (event.data.size > 0) this.audioChunks.push(event.data); };
     recorder.start(200);
+  }
+
+  private stopMiniMaxSegmentAndContinue(): void {
+    const recorder = this.mediaRecorder;
+    if (!recorder || recorder.state !== 'recording' || this.asrSegmentStopping) return;
+    this.asrSegmentStopping = true;
+    const stopped = new Promise<void>(resolve => {
+      recorder.onstop = () => {
+        this.mediaRecorder = null;
+        const chunks = this.audioChunks.splice(0, this.audioChunks.length);
+        const blob = new Blob(chunks, { type: recorder.mimeType || this.asrMimeType });
+        if (blob.size > 500) this.enqueueMiniMaxSegment(blob);
+        this.asrSegmentStopping = false;
+        if (!this.asrStopping && this.listening && this.mediaStream) {
+          this.startMiniMaxRecorder(this.mediaStream, this.asrGeneration);
+        }
+        resolve();
+      };
+      try { recorder.stop(); } catch { this.asrSegmentStopping = false; this.mediaRecorder = null; resolve(); }
+    });
+    this.asrSegmentStopPromise = stopped;
+    void stopped.finally(() => { if (this.asrSegmentStopPromise === stopped) this.asrSegmentStopPromise = null; });
   }
 
   private enqueueMiniMaxSegment(blob: Blob): void {
@@ -471,7 +487,10 @@ export class VoiceService {
     const normalized = await normalizeMiniMaxAudio(blob, this.asrFormat);
     const body = JSON.stringify({ audio: arrayBufferToBase64(normalized.bytes), format: normalized.format, language: 'zh' });
     const response = await fetch('/api/asr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(45_000) });
-    if (!response.ok || !response.body) throw new Error(`MiniMax ASR HTTP ${response.status}`);
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`MiniMax ASR HTTP ${response.status}${detail ? ` ${detail.slice(0, 300)}` : ''}`);
+    }
     let delta = '';
     await readSseStream(response.body, (event, data) => {
       if (event === 'delta' && typeof data.delta === 'string') {
@@ -488,6 +507,7 @@ export class VoiceService {
     if (this.asrVadTimer) clearInterval(this.asrVadTimer);
     this.asrVadTimer = null;
     this.asrAnalyser = null;
+    if (this.asrSegmentStopPromise) await this.asrSegmentStopPromise;
     const recorder = this.mediaRecorder;
     if (recorder) await new Promise<void>(resolve => { recorder.onstop = () => resolve(); if (recorder.state !== 'inactive') recorder.stop(); else resolve(); });
     const tail = new Blob(this.audioChunks, { type: recorder?.mimeType || this.asrMimeType });
@@ -564,6 +584,7 @@ export class VoiceService {
       return '';
     }
     if (this.inputMode === 'minimax-asr') {
+      if (this.asrVoiceMs >= 300) this.stopMiniMaxSegmentAndContinue();
       return this.stopMiniMaxRecording(this.asrOnFinal ?? (() => undefined));
     }
     if (this.inputMode !== 'stepfun-asr' || !this.mediaRecorder) {
