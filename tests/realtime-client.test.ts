@@ -21,6 +21,7 @@ import {
 class MockWs implements WsLike {
   static OPEN = 1;
   readyState = 0;
+  bufferedAmount = 0;
   sent: string[] = [];
   closed = false;
   onopen: (() => void) | null = null;
@@ -179,6 +180,21 @@ test('start：open 即发 session.update(server_vad)，麦克风流 → append �
   const before = h.sockets[0].sentJson().length;
   emitFrame(h, 'REVG');
   assert.equal(h.sockets[0].sentJson().length, before);
+  h.client.dispose();
+});
+
+test('音频背压：WebSocket 缓冲过高时暂停上行帧', async () => {
+  const h = await makeClient();
+  h.client.start();
+  h.sockets[0].open();
+  await sleep(5);
+  const before = h.sockets[0].sentJson().length;
+  h.sockets[0].bufferedAmount = 600 * 1024;
+  emitFrame(h, 'QUJD');
+  assert.equal(h.sockets[0].sentJson().length, before, '高 backlog 时不应继续追加音频');
+  h.sockets[0].bufferedAmount = 0;
+  emitFrame(h, 'REVG');
+  assert.equal(h.sockets[0].sentJson().length, before + 1, '缓冲恢复后继续上行');
   h.client.dispose();
 });
 

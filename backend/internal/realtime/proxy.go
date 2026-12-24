@@ -60,6 +60,33 @@ func closeWith(c *websocket.Conn, code int, reason string) {
 		websocket.FormatCloseMessage(code, reason), time.Now().Add(2*time.Second))
 }
 
+const (
+	proxyPingInterval = 30 * time.Second
+	proxyReadTimeout  = 90 * time.Second
+)
+
+func configureKeepalive(c *websocket.Conn) {
+	_ = c.SetReadDeadline(time.Now().Add(proxyReadTimeout))
+	c.SetPongHandler(func(string) error {
+		return c.SetReadDeadline(time.Now().Add(proxyReadTimeout))
+	})
+}
+
+func pingUntil(c *websocket.Conn, stop <-chan struct{}) {
+	ticker := time.NewTicker(proxyPingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if err := c.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+				return
+			}
+		case <-stop:
+			return
+		}
+	}
+}
+
 // Handle 处理 /api/realtime?token=<短时凭证> 的 upgrade 请求。
 func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 	p.handle(w, r, func(getenv func(string) string) string {
@@ -112,6 +139,12 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request, target func(func(
 		return
 	}
 	defer upstream.Close()
+	configureKeepalive(client)
+	configureKeepalive(upstream)
+	stopKeepalive := make(chan struct{})
+	defer close(stopKeepalive)
+	go pingUntil(client, stopKeepalive)
+	go pingUntil(upstream, stopKeepalive)
 
 	done := make(chan struct{}, 2)
 

@@ -55,6 +55,8 @@ export type RealtimeChannel = 'duplex' | 'ear' | 'mouth';
 /** WS 最小接口（浏览器 WebSocket / 测试 mock 共形） */
 export interface WsLike {
   readyState: number;
+  /** 浏览器发送缓冲；过高时暂停音频上行，避免中转层 backlog 断线。 */
+  bufferedAmount?: number;
   send(data: string): void;
   close(): void;
   onopen: (() => void) | null;
@@ -179,6 +181,9 @@ export const DEFAULT_VAD_THRESHOLD = 1200;
  * 不设这个上限，会话会卡在 connecting，备用地址和降级链路都轮不到。
  */
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 8000;
+
+/** 音频上行缓冲上限；超过后丢弃新帧而不是继续把中转层撑爆。 */
+export const MAX_AUDIO_BACKLOG_BYTES = 512 * 1024;
 
 interface ResolvedOptions extends RealtimeClientOptions {
   events: RealtimeEvents;
@@ -967,6 +972,7 @@ export class RealtimeClient {
         const playing = this.opts.echoReference ? this.opts.echoReference() : this.playback.playing;
         const verdict = this.echo.process(pcm16 ?? base64ToInt16Array(pcm16Base64), playing);
         if (verdict === 'echo') return;
+        if ((this.ws?.bufferedAmount ?? 0) > MAX_AUDIO_BACKLOG_BYTES) return;
         this.sendJson({ type: 'input_audio_buffer.append', audio: pcm16Base64 });
       });
       this.micEchoCancellation = handle.echoCancellation ?? null;
