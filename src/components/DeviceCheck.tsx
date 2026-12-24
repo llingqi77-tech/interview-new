@@ -372,7 +372,7 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
             <div>
               <div className="font-semibold text-ink flex items-center gap-2">网络 {statusIcon(networkStatus)}</div>
               <div className="text-xs text-muted mt-1">{networkDetail || '检测连通性与 API 探测延迟'}</div>
-              <div className="text-xs text-muted mt-1">点击开始发言，再点一次结束并提交</div>
+                <div className="text-xs text-muted mt-1">进入房间后开启一次麦克风；说完停顿会自动切段并提交转写</div>
               {networkStatus === 'failed' && <div className="text-xs text-warning mt-1">弱网将自动降级为纯语音/纯文字模式</div>}
             </div>
           </div>
@@ -408,7 +408,7 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
             <span className="text-sm text-muted">
               {CONSENT_SUMMARY}
               <span className="block mt-1 text-muted">
-                摄像头画面仅在本地分析（0 字节上传）。点击开始发言后录音，结束发言或限时到达时提交给 OpenAI Next（Whisper）转写。
+                摄像头画面仅在本地分析（0 字节上传）。进入房间后开启麦克风，停顿会自动切段并提交给当前语音识别服务。
               </span>
             </span>
           </div>
@@ -474,4 +474,3 @@ const DeviceCheck: React.FC<DeviceCheckProps> = ({ onReady, onBack, format = 'lg
 };
 
 export default DeviceCheck;
-

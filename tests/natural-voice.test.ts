@@ -32,6 +32,48 @@ test('continuous microphone allows AI turns between sentences and keeps final te
   assert.equal(h.c.store.getSnapshot().messages.filter(m=>m.senderId===ROLE_CARDS[0].id).length,1);
  } finally {h.c.dispose()}
 });
+
+test('MiniMax continuous microphone auto-submits segments and pauses while AI speaks',async(t)=>{
+  const {VoiceService}=await import('../src/services/voiceService.ts');
+  let callbacks:{segment:(text:string)=>void;vadStart:()=>void;vadStop:()=>void}|null=null;
+  const pauses:boolean[]=[];
+  t.mock.method(VoiceService.prototype,'init',async()=>({
+    inputMode:'minimax-asr' as const,outputMode:'text-only' as const,hasMediaDevices:true,
+    hasWebSpeech:false,hasSpeechSynthesis:false,isIOS:false,asrProvider:'minimax' as const,realtimeAvailable:false,
+  }));
+  t.mock.method(VoiceService.prototype,'startAsr',async(
+    _partial:unknown,_final:unknown,segment:(text:string)=>void,vadStart:()=>void,vadStop:()=>void,
+  )=>{callbacks={segment,vadStart,vadStop};});
+  t.mock.method(VoiceService.prototype,'isListening',()=>true);
+  t.mock.method(VoiceService.prototype,'stopAsr',async()=> '');
+  t.mock.method(VoiceService.prototype,'setAsrPaused',(paused:boolean)=>{pauses.push(paused)});
+  t.mock.method(VoiceService.prototype,'speak',async()=>{});
+  t.mock.method(VoiceService.prototype,'bargeIn',()=>{});
+  const c=new SessionController(deps());
+  try{
+    c.init();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    c.forcePhaseForTest({format:'lgd',phaseIndex:3,phaseStartedAt:Date.now(),openingIndex:4,openingStartedAt:Date.now(),warned:false,wrapped:false,finished:false});
+    await c.toggleRecording();
+    assert.equal(c.store.getSnapshot().micOn,true);
+    assert.ok(callbacks);
+    callbacks!.vadStart();
+    assert.equal(c.store.getSnapshot().userSpeaking,true);
+    callbacks!.vadStop();
+    assert.equal(c.store.getSnapshot().userSpeaking,true,'floor stays reserved until ASR completes');
+    callbacks!.segment('第一句完整发言');
+    assert.equal(c.store.getSnapshot().userSpeaking,false);
+    assert.equal(c.store.getSnapshot().micOn,true,'microphone remains enabled');
+    assert.deepEqual(c.store.getSnapshot().messages.filter(m=>m.senderId==='user').map(m=>m.content),['第一句完整发言']);
+    await c.triggerAITurn(ROLE_CARDS[0],{speakerKind:'candidate',force:true});
+    assert.ok(pauses.includes(true),'AI playback pauses MiniMax capture');
+    assert.ok(pauses.includes(false),'capture resumes after AI playback');
+    callbacks!.segment('第二句补充发言');
+    assert.deepEqual(c.store.getSnapshot().messages.filter(m=>m.senderId==='user').map(m=>m.content),['第一句完整发言','第二句补充发言']);
+    await c.toggleRecording();
+    assert.equal(c.store.getSnapshot().micOn,false);
+  }finally{c.dispose()}
+});
 test('VAD stop keeps user floor reserved until final transcript arrives',async()=>{
  const h=liveController(); try {
   await h.c.initRealtime();h.c.store.set({micOn:true}); h.events.onVadStart();h.events.onVadStop();

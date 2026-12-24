@@ -224,6 +224,11 @@ export class VoiceService {
   // 当前 ASR 回调
   private asrOnPartial: ((text: string) => void) | null = null;
   private asrOnFinal: ((text: string) => void) | null = null;
+  private asrOnSegment: ((text: string) => void) | null = null;
+  private asrOnVadStart: (() => void) | null = null;
+  private asrOnVadStop: (() => void) | null = null;
+  private asrVadActive = false;
+  private asrPaused = false;
 
   constructor(overrides?: Partial<Pick<VoiceCapabilities, 'inputMode' | 'outputMode'>>) {
     this.caps = detectCapabilities();
@@ -312,12 +317,21 @@ export class VoiceService {
   // ==================== 语音输入 ====================
 
   /** 开始 ASR；MiniMax 使用 VAD 短段 + SSE delta，StepFun 兼容旧路径。 */
-  async startAsr(onPartial: (text: string) => void, onFinal: (text: string) => void): Promise<void> {
+  async startAsr(
+    onPartial: (text: string) => void,
+    onFinal: (text: string) => void,
+    onSegment?: (text: string) => void,
+    onVadStart?: () => void,
+    onVadStop?: () => void,
+  ): Promise<void> {
     // 同一时刻只允许一条录音/识别链；realtime 接管时由 cancelAsr 作废
     this.cancelAsr();
     const generation = this.asrGeneration;
     this.asrOnPartial = onPartial;
     this.asrOnFinal = onFinal;
+    this.asrOnSegment = onSegment ?? null;
+    this.asrOnVadStart = onVadStart ?? null;
+    this.asrOnVadStop = onVadStop ?? null;
 
     if (this.inputMode === 'webspeech') {
       this.startWebSpeech(onPartial, onFinal);
@@ -380,6 +394,8 @@ export class VoiceService {
       this.asrPartialText = '';
       this.asrSilenceMs = 0;
       this.asrVoiceMs = 0;
+      this.asrVadActive = false;
+      this.asrPaused = false;
       const candidates = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'];
       const mime = typeof MediaRecorder.isTypeSupported === 'function'
         ? candidates.find(type => MediaRecorder.isTypeSupported(type)) ?? '' : '';
@@ -398,15 +414,22 @@ export class VoiceService {
       source.connect(this.asrAnalyser);
       const samples = new Uint8Array(this.asrAnalyser.fftSize);
       this.asrVadTimer = setInterval(() => {
-        if (generation !== this.asrGeneration || this.asrStopping || !this.listening || !this.asrAnalyser) return;
+        if (generation !== this.asrGeneration || this.asrStopping || !this.listening || !this.asrAnalyser || this.asrPaused) return;
         this.asrAnalyser.getByteTimeDomainData(samples);
         let sum = 0;
         for (let i = 0; i < samples.length; i++) { const value = (samples[i] - 128) / 128; sum += value * value; }
         const rms = Math.sqrt(sum / samples.length);
-        if (rms > 0.018) { this.asrVoiceMs += 200; this.asrSilenceMs = 0; }
+        if (rms > 0.018) {
+          if (!this.asrVadActive) { this.asrVadActive = true; this.asrOnVadStart?.(); }
+          this.asrVoiceMs += 200; this.asrSilenceMs = 0;
+        }
         else if (this.asrVoiceMs > 0) this.asrSilenceMs += 200;
         const segmentMs = this.asrVoiceMs + this.asrSilenceMs;
-        if ((this.asrSilenceMs >= 800 && segmentMs >= 500) || segmentMs >= 12_000) {
+        if (this.asrSilenceMs >= 800 && segmentMs >= 500) {
+          if (this.asrVoiceMs >= 300) this.asrOnVadStop?.();
+          this.asrVadActive = false;
+          if (this.mediaRecorder?.state === 'recording') this.cutMiniMaxSegment();
+        } else if (segmentMs >= 12_000) {
           if (this.mediaRecorder?.state === 'recording') this.cutMiniMaxSegment();
         }
       }, 200);
@@ -471,14 +494,21 @@ export class VoiceService {
     try {
       while (this.asrSegmentQueue.length) {
         const segment = this.asrSegmentQueue.shift()!;
+        let text = '';
         try {
-          const text = await this.submitMiniMaxSegment(segment);
-          if (text.trim()) {
-            this.asrSegmentFinals.push(text.trim());
-            this.asrPartialText = this.asrSegmentFinals.join(' ');
-            this.asrOnPartial?.(this.asrPartialText);
-          }
+          text = await this.submitMiniMaxSegment(segment);
         } catch (error) { console.error('MiniMax ASR segment failed:', error); }
+        const trimmed = text.trim();
+        if (this.asrOnSegment) {
+          // Always release the controller's floor, including empty/failed segments.
+          this.asrOnSegment(trimmed);
+          this.asrSegmentFinals = [];
+          this.asrPartialText = '';
+        } else if (trimmed) {
+          this.asrSegmentFinals.push(trimmed);
+          this.asrPartialText = this.asrSegmentFinals.join(' ');
+          this.asrOnPartial?.(this.asrPartialText);
+        }
       }
     } finally { this.asrSegmentBusy = false; }
   }
@@ -507,12 +537,14 @@ export class VoiceService {
     if (this.asrVadTimer) clearInterval(this.asrVadTimer);
     this.asrVadTimer = null;
     this.asrAnalyser = null;
+    if (this.asrVadActive) this.asrOnVadStop?.();
+    this.asrVadActive = false;
     if (this.asrSegmentStopPromise) await this.asrSegmentStopPromise;
     const recorder = this.mediaRecorder;
     if (recorder) await new Promise<void>(resolve => { recorder.onstop = () => resolve(); if (recorder.state !== 'inactive') recorder.stop(); else resolve(); });
     const tail = new Blob(this.audioChunks, { type: recorder?.mimeType || this.asrMimeType });
     this.audioChunks = [];
-    if (tail.size > 500) this.asrSegmentQueue.push(tail);
+    if (tail.size > 500 && this.asrVoiceMs >= 300) this.asrSegmentQueue.push(tail);
     this.mediaRecorder = null;
     this.mediaStream?.getTracks().forEach(track => track.stop());
     this.mediaStream = null;
@@ -539,6 +571,11 @@ export class VoiceService {
     this.asrSegmentQueue = [];
     this.asrOnPartial = null;
     this.asrOnFinal = null;
+    this.asrOnSegment = null;
+    this.asrOnVadStart = null;
+    this.asrOnVadStop = null;
+    this.asrVadActive = false;
+    this.asrPaused = false;
     this.listening = false;
     const recognition = this.recognition;
     this.recognition = null;
@@ -584,6 +621,7 @@ export class VoiceService {
       return '';
     }
     if (this.inputMode === 'minimax-asr') {
+      this.asrStopping = true;
       if (this.asrVoiceMs >= 300) this.stopMiniMaxSegmentAndContinue();
       return this.stopMiniMaxRecording(this.asrOnFinal ?? (() => undefined));
     }
@@ -685,6 +723,33 @@ export class VoiceService {
 
   isListening(): boolean {
     return this.listening;
+  }
+
+  /** MiniMax 连续监听：AI 播报/禁言阶段暂停收音，恢复后继续使用同一麦克风流。 */
+  setAsrPaused(paused: boolean): void {
+    if (this.inputMode !== 'minimax-asr') return;
+    this.asrPaused = paused;
+    if (paused) {
+      this.asrVadActive = false;
+      this.asrVoiceMs = 0;
+      this.asrSilenceMs = 0;
+      const recorder = this.mediaRecorder;
+      if (recorder && recorder.state === 'recording' && !this.asrSegmentStopping) {
+        this.mediaRecorder = null;
+        this.audioChunks = [];
+        try {
+          recorder.ondataavailable = null;
+          recorder.onstop = null;
+          recorder.stop();
+        } catch {
+          // 已停止或浏览器拒绝重复 stop：忽略
+        }
+      }
+      return;
+    }
+    if (this.listening && !this.asrStopping && this.mediaStream && !this.mediaRecorder) {
+      this.startMiniMaxRecorder(this.mediaStream, this.asrGeneration);
+    }
   }
 
   // ==================== 语音输出（TTS） ====================

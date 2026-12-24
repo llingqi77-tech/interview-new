@@ -228,6 +228,38 @@ test('MiniMax VAD segments are normalized to WAV before streaming', async () => 
   }finally{clearInterval(poll);voice.dispose()}
 });
 
+test('MiniMax continuous mode emits VAD boundaries and every completed segment', async () => {
+  let calls=0;
+  const segments:string[]=[];
+  let vadStarts=0;
+  let vadStops=0;
+  globalThis.fetch=(async(url:string,init?:any)=>{
+    if(String(url)==='/api/asr'){
+      calls++;
+      const payload=JSON.parse(init.body);
+      assert.equal(payload.format.type,'wav');
+      const word=calls===1?'第一段观点':'第二段补充';
+      return new Response(`event: delta\ndata: ${JSON.stringify({delta:word})}\n\nevent: done\ndata: ${JSON.stringify({text:word})}\n\n`,{status:200,headers:{'Content-Type':'text/event-stream'}});
+    }
+    return new Response(JSON.stringify({provider:'minimax',model:'asr-1.0',segmented:true,realtime:false}),{status:200});
+  }) as any;
+  const voice=new VoiceService({inputMode:'minimax-asr',outputMode:'text-only'});
+  await voice.startAsr(()=>{},()=>{},text=>segments.push(text),()=>{vadStarts++},()=>{vadStops++});
+  const poll=setInterval(()=>{},1000);
+  try{
+    for (let segment=0;segment<2;segment++) {
+      MockAudioContext.loud=true;
+      await new Promise(resolve=>setTimeout(resolve,1050));
+      MockAudioContext.loud=false;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    await voice.stopAsr();
+    assert.deepEqual(segments,['第一段观点','第二段补充']);
+    assert.ok(vadStarts>=2,`expected two VAD starts, got ${vadStarts}`);
+    assert.ok(vadStops>=2,`expected two VAD stops, got ${vadStops}`);
+  }finally{clearInterval(poll);voice.dispose()}
+});
+
 // ---------- TC-12：TTS 流式协议 ----------
 
 test('TC-12/G.1: TTS 代理 SSE 流式（/api/tts：voice/rate/instruction 透传 + audio.delta 播放）', async () => {

@@ -438,9 +438,33 @@ export class SessionController {
     return this.realtime !== null && this.realtime.state === 'open';
   }
 
-  async startUserAsr(onPartial: (text: string) => void, onFinal: (text: string) => void): Promise<void> {
+  private isMiniMaxContinuous(): boolean {
+    return this.snap.caps?.asrProvider === 'minimax' && !this.isRealtimeActive();
+  }
+
+  private miniMaxCanListen(): boolean {
+    const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    return this.snap.micOn && !this.snap.speakingCharId && phase.allowSpeech &&
+      (phase.id !== 'GROUP_QA' || this.groupQaQuestionReady) &&
+      (phase.id !== 'INTRO' || currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user');
+  }
+
+  private syncMiniMaxInput(): void {
+    if (!this.isMiniMaxContinuous() || !this.snap.micOn) return;
+    const canListen = this.miniMaxCanListen();
+    this.voice?.setAsrPaused(!canListen);
+    if (!canListen && this.snap.userSpeaking) this.store.set({ userSpeaking: false });
+  }
+
+  async startUserAsr(
+    onPartial: (text: string) => void,
+    onFinal: (text: string) => void,
+    onSegment?: (text: string) => void,
+    onVadStart?: () => void,
+    onVadStop?: () => void,
+  ): Promise<void> {
     if (!this.voice || this.isRealtimeActive()) return;
-    await this.voice.startAsr(onPartial, onFinal);
+    await this.voice.startAsr(onPartial, onFinal, onSegment, onVadStart, onVadStop);
     // getUserMedia 是异步的：期间耳会话可能已建好，必须立刻取消这条 ASR，
     // 否则 realtime 与按键 ASR 会同时转写、麦克风常亮。
     if (this.isRealtimeActive()) this.voice.cancelAsr();
@@ -545,6 +569,10 @@ export class SessionController {
 
   async toggleRecording(): Promise<void> {
     if (this.finished || this.disposed || this.snap.transcribing || this.snap.realtimeStatus === 'connecting') return;
+    if (this.isMiniMaxContinuous()) {
+      await this.toggleMiniMaxContinuous();
+      return;
+    }
     if (this.snap.micOn && this.realtime) {
       const intro = this.format === 'lgd' &&
         currentPhase(this.phaseRef,this.format,this.phaseConfig).id === 'INTRO' &&
@@ -608,6 +636,65 @@ export class SessionController {
     else this.scheduleNextTurn();
   }
 
+  private handleMiniMaxSegment(text: string): void {
+    const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    const ownIntroduction = this.format === 'lgd' && phase.id === 'INTRO' &&
+      currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user';
+    if (!text) {
+      this.store.set({ userSpeaking: false, recordingHint: '未识别到发言，请重试或使用文字输入。' });
+      if (!ownIntroduction) this.scheduleNextTurn();
+      return;
+    }
+    if (ownIntroduction) {
+      this.recognized = [this.recognized, text].filter(Boolean).join(' ').trim();
+      this.store.set({ recordingHint: this.recognized, userSpeaking: false });
+      return;
+    }
+    this.store.set({ recordingHint: '', userSpeaking: false });
+    this.sendUserSpeech(text);
+  }
+
+  private async toggleMiniMaxContinuous(): Promise<void> {
+    const voice = this.voice;
+    if (!voice) return;
+    const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
+    if (!this.snap.micOn) {
+      if (!phase.allowSpeech || phase.id === 'OPENING' || phase.id === 'READING' ||
+          (phase.id === 'INTRO' && currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) !== 'user')) return;
+      this.recognized = '';
+      this.store.set({ micOn: true, recordingHint: '麦克风已开启，说完停顿后自动发送' });
+      try {
+        await this.startUserAsr(
+          text => this.store.set({ recordingHint: text }),
+          text => { this.recognized = [this.recognized, text].filter(Boolean).join(' ').trim(); },
+          text => this.handleMiniMaxSegment(text),
+          () => this.onUserVadStart(),
+          // Keep the floor reserved until this segment's ASR result arrives.
+          () => undefined,
+        );
+        if (voice !== this.voice || !this.snap.micOn || voice.isListening()) return;
+      } catch {
+        // 统一在下方显示重试提示
+      }
+      this.store.set({ micOn: false, userSpeaking: false, recordingHint: '无法启动麦克风，请检查权限或使用文字输入。' });
+      return;
+    }
+
+    this.store.set({ micOn: false, transcribing: true, recordingHint: '' });
+    let text = '';
+    try {
+      text = (await this.stopUserAsr()) || '';
+    } catch {
+      voice.cancelAsr();
+    }
+    if (voice !== this.voice || this.finished || this.disposed) return;
+    this.bargedInAt = 0;
+    const pending = [this.recognized, text].filter(Boolean).join(' ').trim();
+    this.recognized = '';
+    this.store.set({ transcribing: false, userSpeaking: false, recordingHint: pending ? '' : '麦克风已关闭' });
+    if (pending) this.sendUserSpeech(pending);
+  }
+
   toggleCamera(): void {
     const next = !this.snap.cameraOn;
     this.store.set({ cameraOn: next });
@@ -643,11 +730,18 @@ export class SessionController {
     if (this.snap.transcribing) return;
     if (this.snap.realtimeStatus === 'connecting' && this.snap.micOn && this.realtime) return;
     this.syncRealtimeInput();
-    if (this.snap.micOn && !this.isRealtimeActive()) {
+    this.syncMiniMaxInput();
+    if (this.snap.micOn && !this.isRealtimeActive() && !this.isMiniMaxContinuous()) {
       const limit = before.id === 'INTRO'
         ? this.phaseRef.openingStartedAt + INTRO_TURN_MS
         : this.phaseRef.phaseStartedAt + before.durationMs;
       if (now >= limit) void this.toggleRecording();
+      return;
+    }
+    if (this.isMiniMaxContinuous() && this.snap.micOn && before.id === 'INTRO' &&
+        currentOpeningSpeaker(this.phaseRef, this.phaseConfig, this.format) === 'user' &&
+        now >= this.phaseRef.openingStartedAt + INTRO_TURN_MS) {
+      void this.toggleMiniMaxContinuous();
       return;
     }
     if (before.id === 'INTRO' && currentOpeningSpeaker(this.phaseRef,this.phaseConfig,this.format) === 'user' &&
@@ -966,7 +1060,8 @@ export class SessionController {
   private canStartAiTurn(card: RoleCard, force?: boolean): boolean {
     if (this.finished || this.disposed || !card?.id) return false;
     if (this.snap.realtimeStatus === 'connecting' && this.snap.micOn) return false;
-    if ((this.snap.micOn && !this.isRealtimeActive()) || this.snap.userSpeaking || this.snap.transcribing || this.generating.has(card.id)) return false;
+    if ((this.snap.micOn && !this.isRealtimeActive() && !this.isMiniMaxContinuous()) ||
+        this.snap.userSpeaking || this.snap.transcribing || this.generating.has(card.id)) return false;
     const phase = currentPhase(this.phaseRef, this.format, this.phaseConfig);
     return phase.allowSpeech || Boolean(force);
   }
@@ -1109,6 +1204,7 @@ export class SessionController {
 
   private async playWithFallbackTts(card: RoleCard, spoken: SpokenReply, onProgress?: (text: string) => void): Promise<void> {
     this.store.set({ speakingCharId: card.id });
+    this.syncMiniMaxInput();
     try {
       await this.voice?.speak(spoken.content, {
         voiceId: this.ttsVoiceFor(card.id),
@@ -1119,6 +1215,7 @@ export class SessionController {
       });
     } finally {
       if (this.snap.speakingCharId === card.id) this.store.set({ speakingCharId: null });
+      this.syncMiniMaxInput();
     }
   }
 

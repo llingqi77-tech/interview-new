@@ -362,7 +362,7 @@ const InterviewRoom: React.FC<InterviewRoomProps> = React.memo((props) => {
 
 
           <div className="room-speaking text-xs text-muted" data-testid="speaking-right" data-kind={speakingRight.kind}>
-            {voiceConnecting ? '正在连接实时语音…' : transcribing ? '正在转写…' : listening ? (continuousVoice ? (ownIntroduction ? '自我介绍会持续记录，停顿不会结束；说完请点击结束自我介绍' : '麦克风已开启，说完停顿后自动发送，可直接插话') : '正在录音，点击结束发言后提交') :
+            {voiceConnecting ? '正在连接实时语音…' : transcribing ? '正在转写…' : listening ? (continuousVoice ? (ownIntroduction ? '自我介绍会持续记录，停顿不会结束；说完请点击结束自我介绍' : '麦克风已开启，说完停顿后自动发送；AI 播报时自动暂停收音') : '正在录音，点击结束发言后提交') :
               opening && !opening.allDone ? (opening.isUser ? '请你先自我介绍' : `${opening.speakerName} 正在自我介绍`) : speakingRight.label}
           </div>
 
