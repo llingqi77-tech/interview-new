@@ -89,6 +89,42 @@ export function monoWav(samples: Float32Array): ArrayBuffer {
   return buffer;
 }
 
+/**
+ * MiniMax rejects browser MediaRecorder WebM/Ogg files whose container has no
+ * usable duration metadata (`duration is N/A`). Decode every recording in the
+ * browser and normalize it to a complete 16 kHz mono PCM16 WAV before upload.
+ */
+export async function normalizeMiniMaxAudio(
+  blob: Blob,
+  fallbackFormat: Record<string, unknown>,
+): Promise<{ bytes: ArrayBuffer; format: Record<string, unknown> }> {
+  const source = await blob.arrayBuffer();
+  if (typeof OfflineAudioContext === 'undefined') {
+    return { bytes: source, format: fallbackFormat };
+  }
+  try {
+    const decoder = new OfflineAudioContext(1, 1, 16000);
+    const decoded = await decoder.decodeAudioData(source.slice(0));
+    if (!(decoded.duration > 0) || decoded.duration > 500) {
+      throw new Error(`录音时长无效: ${decoded.duration}`);
+    }
+    const frames = Math.max(1, Math.ceil(decoded.duration * 16000));
+    const renderer = new OfflineAudioContext(1, frames, 16000);
+    const input = renderer.createBufferSource();
+    input.buffer = decoded;
+    input.connect(renderer.destination);
+    input.start();
+    const rendered = await renderer.startRendering();
+    return { bytes: monoWav(rendered.getChannelData(0)), format: { type: 'wav' } };
+  } catch (error) {
+    const type = String(fallbackFormat.type ?? '').toLowerCase();
+    if (type === 'webm' || type === 'ogg') {
+      throw new Error(`浏览器无法将 ${type} 录音转换为 WAV: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return { bytes: source, format: fallbackFormat };
+  }
+}
+
 function detectWebSpeech(): boolean {
   return typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 }
@@ -432,7 +468,8 @@ export class VoiceService {
   }
 
   private async submitMiniMaxSegment(blob: Blob): Promise<string> {
-    const body = JSON.stringify({ audio: arrayBufferToBase64(await blob.arrayBuffer()), format: this.asrFormat, language: 'zh' });
+    const normalized = await normalizeMiniMaxAudio(blob, this.asrFormat);
+    const body = JSON.stringify({ audio: arrayBufferToBase64(normalized.bytes), format: normalized.format, language: 'zh' });
     const response = await fetch('/api/asr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(45_000) });
     if (!response.ok || !response.body) throw new Error(`MiniMax ASR HTTP ${response.status}`);
     let delta = '';
