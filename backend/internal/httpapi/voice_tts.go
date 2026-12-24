@@ -275,7 +275,7 @@ func (s *Server) handleRealtimeToken(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	endpoint, model, route, err := s.resolveRealtimeTarget(r, key)
+	endpoint, model, route, diagnostic, err := s.resolveRealtimeTarget(r, key)
 	if err != nil {
 		httpx.JSON(w, 503, map[string]any{
 			"error": "STEPFUN_REALTIME_UNAVAILABLE", "message": err.Error(),
@@ -293,6 +293,9 @@ func (s *Server) handleRealtimeToken(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{
 		"token": issued.Token, "expires_in": issued.ExpiresIn, "expires_at": issued.ExpiresAt,
 		"endpoint": endpoint, "model": model, "route": route,
+	}
+	if len(diagnostic) > 0 {
+		payload["diagnostic"] = diagnostic
 	}
 	// Public apex/www hostnames are Vercel aliases, not ECS WS endpoints. Keep the
 	// browser on same-origin /api/realtime; Vercel's server-side bridge chooses ECS.
