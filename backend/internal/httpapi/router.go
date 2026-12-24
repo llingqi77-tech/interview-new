@@ -32,6 +32,8 @@ type Server struct {
 	LLM       *llm.Client
 	Route     *llmroute.Service
 	Realtime  *realtime.Proxy
+	// RealtimeProbe 仅供测试注入；生产为空时真实探测 StepFun 上游握手。
+	RealtimeProbe func(context.Context, string, string, string) error
 	WebUI     http.Handler // embed 的静态资源 + SPA 兜底
 	// Metrics 是进程内计数器（/metrics）。为 nil 时 Routes 自动补一个，
 	// 这样测试里直接构造 Server 也不会 nil panic。

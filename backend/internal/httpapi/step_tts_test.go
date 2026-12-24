@@ -49,7 +49,7 @@ func TestStepRealtimeSpeechStreamsFourRoleVoices(t *testing.T) {
 	}))
 	defer upstream.Close()
 	t.Setenv("STEPFUN_API_KEY", "test-step")
-	t.Setenv("STEPFUN_REALTIME_ENDPOINT", "ws"+strings.TrimPrefix(upstream.URL, "http"))
+	t.Setenv("STEPFUN_TTS_REALTIME_ENDPOINT", "ws"+strings.TrimPrefix(upstream.URL, "http"))
 	server := &Server{Config: config.NewStore(""), Limiter: hot.NewLimiter()}
 	for _, voice := range []string{"elegantgentle-female", "wenrounansheng", "livelybreezy-female", "qingchunshaonv"} {
 		w := httptest.NewRecorder()
@@ -81,7 +81,7 @@ func TestStepSpeechCancellationClosesProviderConnection(t *testing.T) {
 	}))
 	defer upstream.Close()
 	t.Setenv("STEPFUN_API_KEY", "test")
-	t.Setenv("STEPFUN_REALTIME_ENDPOINT", "ws"+strings.TrimPrefix(upstream.URL, "http"))
+	t.Setenv("STEPFUN_TTS_REALTIME_ENDPOINT", "ws"+strings.TrimPrefix(upstream.URL, "http"))
 	s := &Server{Config: config.NewStore(""), Limiter: hot.NewLimiter()}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()

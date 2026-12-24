@@ -80,6 +80,17 @@ func TestASRStreamTargetOverride(t *testing.T) {
 	}
 }
 
+func TestLegacyAndTTSTargets(t *testing.T) {
+	legacyEndpoint, legacyModel := LegacyRealtimeTarget(func(string) string { return "" })
+	if legacyEndpoint != "wss://api.stepfun.com/v1/realtime" || legacyModel != "step-audio-2-mini" {
+		t.Fatalf("unexpected legacy target: %s %s", legacyEndpoint, legacyModel)
+	}
+	ttsEndpoint, ttsModel := TTSRealtimeTarget(func(string) string { return "" })
+	if ttsEndpoint != "wss://api.stepfun.com/v1/realtime" || ttsModel != "step-audio-2-mini" {
+		t.Fatalf("unexpected TTS target: %s %s", ttsEndpoint, ttsModel)
+	}
+}
+
 func TestASRTargetOverride(t *testing.T) {
 	env := map[string]string{
 		"STEPFUN_ASR_ENDPOINT": "https://custom.example/v1/audio/asr/sse",

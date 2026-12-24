@@ -89,8 +89,14 @@ func pingUntil(c *websocket.Conn, stop <-chan struct{}) {
 
 // Handle 处理 /api/realtime?token=<短时凭证> 的 upgrade 请求。
 func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
-	p.handle(w, r, func(getenv func(string) string) string {
+	p.handle(w, r, func(getenv func(string) string, payload map[string]any) string {
 		endpoint, model := stepfun.RealtimeTarget(getenv)
+		if value, ok := payload["endpoint"].(string); ok && strings.TrimSpace(value) != "" {
+			endpoint = strings.TrimSpace(value)
+		}
+		if value, ok := payload["model"].(string); ok && strings.TrimSpace(value) != "" {
+			model = strings.TrimSpace(value)
+		}
 		return endpoint + "?model=" + url.QueryEscape(model)
 	})
 }
@@ -98,20 +104,21 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 // HandleASRStream 处理 /api/asr-stream?token=<短时凭证> 的 upgrade 请求。
 // StepFun 专用流式 ASR 的模型在 session.update 中指定，不走 Realtime 的 query model。
 func (p *Proxy) HandleASRStream(w http.ResponseWriter, r *http.Request) {
-	p.handle(w, r, func(getenv func(string) string) string {
+	p.handle(w, r, func(getenv func(string) string, _ map[string]any) string {
 		endpoint, _ := stepfun.ASRStreamTarget(getenv)
 		return endpoint
 	})
 }
 
-func (p *Proxy) handle(w http.ResponseWriter, r *http.Request, target func(func(string) string) string) {
+func (p *Proxy) handle(w http.ResponseWriter, r *http.Request, target func(func(string) string, map[string]any) string) {
 	key := strings.TrimSpace(p.Getenv("STEPFUN_API_KEY"))
 	if key == "" {
 		http.Error(w, "STEPFUN_NOT_CONFIGURED", http.StatusServiceUnavailable)
 		return
 	}
 	token := r.URL.Query().Get("token")
-	if ok, _ := stepfun.VerifyToken(key, token); !ok {
+	ok, payload := stepfun.VerifyToken(key, token)
+	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -127,7 +134,7 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request, target func(func(
 	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+key)
-	upstream, resp, err := dialer.DialContext(r.Context(), target(p.Getenv), header)
+	upstream, resp, err := dialer.DialContext(r.Context(), target(p.Getenv, payload), header)
 	if err != nil {
 		// 上游并发槽满时直接回 HTTP 429：必须关掉浏览器侧，否则连接挂住。
 		reason := "upstream error"

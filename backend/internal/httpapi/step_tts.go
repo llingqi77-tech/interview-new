@@ -48,7 +48,7 @@ func (s *Server) handleStepTTS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	voice := stepSpeechVoice(bodyString(body, "voice_id"))
-	endpoint, model := stepfun.RealtimeTarget(s.getenv)
+	endpoint, model := stepfun.TTSRealtimeTarget(s.getenv)
 	cacheKey := fmt.Sprintf("stepfun:%s:%s:%v:%s:%s", model, voice, body["rate"], bodyString(body, "instruction"), text)
 	cacheable := text == hostWelcome || text == hostInvite
 	if cacheable {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 		Config: cfg, DB: d, Store: st, Writer: w,
 		Limiter: hot.NewLimiter(), Quota: quota, LLM: llmClient,
 		Route: llmroute.NewService(llmClient), Realtime: realtime.NewProxy(getenv),
+		RealtimeProbe: func(context.Context, string, string, string) error { return nil },
 	}
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(func() {
@@ -220,6 +222,38 @@ func TestRealtimeTokenUsesBackendAuthority(t *testing.T) {
 	}
 	if _, ok := body["ws_url"]; ok {
 		t.Fatalf("browser must use same-origin Vercel bridge, not backend authority: %v", body["ws_url"])
+	}
+}
+
+func TestRealtimeTokenFallsBackWhenStepPlanProbeFails(t *testing.T) {
+	t.Setenv("STEPFUN_API_KEY", "sk-test-realtime")
+	srv, ts := newTestServer(t)
+	srv.RealtimeProbe = func(_ context.Context, _ string, endpoint, model string) error {
+		if model == "stepaudio-2.5-realtime" {
+			return errors.New("404 not found")
+		}
+		return nil
+	}
+	code, body := doJSON(t, ts, "POST", "/api/realtime-token", nil)
+	if code != 200 {
+		t.Fatalf("realtime-token fallback: %d %v", code, body)
+	}
+	if body["route"] != "legacy" || body["model"] != "step-audio-2-mini" ||
+		body["endpoint"] != "wss://api.stepfun.com/v1/realtime" {
+		t.Fatalf("unexpected fallback target: %v", body)
+	}
+}
+
+func TestRealtimeTokenUsesStepPlanWhenProbeSucceeds(t *testing.T) {
+	t.Setenv("STEPFUN_API_KEY", "sk-test-realtime")
+	_, ts := newTestServer(t)
+	code, body := doJSON(t, ts, "POST", "/api/realtime-token", nil)
+	if code != 200 {
+		t.Fatalf("realtime-token step plan: %d %v", code, body)
+	}
+	if body["route"] != "step_plan" || body["model"] != "stepaudio-2.5-realtime" ||
+		body["endpoint"] != "wss://api.stepfun.com/step_plan/v1/realtime" {
+		t.Fatalf("unexpected Step Plan target: %v", body)
 	}
 }
 

@@ -37,6 +37,14 @@ var Config = struct {
 		Endpoint string
 		Model    string
 	}
+	LegacyRealtime struct {
+		Endpoint string
+		Model    string
+	}
+	TTSRealtime struct {
+		Endpoint string
+		Model    string
+	}
 }{
 	TTS: struct {
 		Endpoint string
@@ -65,6 +73,20 @@ var Config = struct {
 	}{
 		Endpoint: "wss://api.stepfun.com/v1/realtime/asr/stream",
 		Model:    "stepaudio-2.5-asr-stream",
+	},
+	LegacyRealtime: struct {
+		Endpoint string
+		Model    string
+	}{
+		Endpoint: "wss://api.stepfun.com/v1/realtime",
+		Model:    "step-audio-2-mini",
+	},
+	TTSRealtime: struct {
+		Endpoint string
+		Model    string
+	}{
+		Endpoint: "wss://api.stepfun.com/v1/realtime",
+		Model:    "step-audio-2-mini",
 	},
 }
 
@@ -141,6 +163,32 @@ func RealtimeTarget(getenv func(string) string) (endpoint, model string) {
 	model = strings.TrimSpace(getenv("STEPFUN_REALTIME_MODEL"))
 	if model == "" {
 		model = Config.Realtime.Model
+	}
+	return endpoint, model
+}
+
+// LegacyRealtimeTarget 是已验证可用的普通按量 Realtime 回退路径。
+func LegacyRealtimeTarget(getenv func(string) string) (endpoint, model string) {
+	endpoint = strings.TrimSpace(getenv("STEPFUN_LEGACY_REALTIME_ENDPOINT"))
+	if endpoint == "" {
+		endpoint = Config.LegacyRealtime.Endpoint
+	}
+	model = strings.TrimSpace(getenv("STEPFUN_LEGACY_REALTIME_MODEL"))
+	if model == "" {
+		model = Config.LegacyRealtime.Model
+	}
+	return endpoint, model
+}
+
+// TTSRealtimeTarget 独立于输入 Realtime：输出型播报不能复用 Step Plan 2.5 Realtime target。
+func TTSRealtimeTarget(getenv func(string) string) (endpoint, model string) {
+	endpoint = strings.TrimSpace(getenv("STEPFUN_TTS_REALTIME_ENDPOINT"))
+	if endpoint == "" {
+		endpoint = Config.TTSRealtime.Endpoint
+	}
+	model = strings.TrimSpace(getenv("STEPFUN_TTS_REALTIME_MODEL"))
+	if model == "" {
+		model = Config.TTSRealtime.Model
 	}
 	return endpoint, model
 }
