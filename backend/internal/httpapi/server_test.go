@@ -45,6 +45,9 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 		Limiter: hot.NewLimiter(), Quota: quota, LLM: llmClient,
 		Route: llmroute.NewService(llmClient), Realtime: realtime.NewProxy(getenv),
 		RealtimeProbe: func(context.Context, string, string, string) error { return nil },
+		StepPlanStatus: func(context.Context, string, string) map[string]any {
+			return map[string]any{"httpStatus": 200, "quotaAllowed": true}
+		},
 	}
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(func() {
@@ -241,6 +244,10 @@ func TestRealtimeTokenFallsBackWhenStepPlanProbeFails(t *testing.T) {
 	if body["route"] != "legacy" || body["model"] != "step-audio-2-mini" ||
 		body["endpoint"] != "wss://api.stepfun.com/v1/realtime" {
 		t.Fatalf("unexpected fallback target: %v", body)
+	}
+	diagnostic, ok := body["diagnostic"].(map[string]any)
+	if !ok || diagnostic["preferredError"] != "404 not found" {
+		t.Fatalf("missing fallback diagnostic: %v", body)
 	}
 }
 
