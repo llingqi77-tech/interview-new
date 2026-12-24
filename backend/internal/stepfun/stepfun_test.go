@@ -59,6 +59,27 @@ func TestRealtimeTargetOverride(t *testing.T) {
 	}
 }
 
+func TestASRStreamTargetOverride(t *testing.T) {
+	get := func(key string) string {
+		switch key {
+		case "STEPFUN_ASR_STREAM_ENDPOINT":
+			return "wss://custom.example/v1/realtime/asr/stream"
+		case "STEPFUN_ASR_STREAM_MODEL":
+			return "stepaudio-2.5-asr-stream"
+		default:
+			return ""
+		}
+	}
+	ep, model := ASRStreamTarget(get)
+	if ep != "wss://custom.example/v1/realtime/asr/stream" || model != "stepaudio-2.5-asr-stream" {
+		t.Fatalf("unexpected ASR stream target: %s %s", ep, model)
+	}
+	ep, model = ASRStreamTarget(func(string) string { return "" })
+	if ep != Config.ASRStream.Endpoint || model != Config.ASRStream.Model {
+		t.Fatalf("unexpected ASR stream defaults: %s %s", ep, model)
+	}
+}
+
 func TestASRTargetOverride(t *testing.T) {
 	env := map[string]string{
 		"STEPFUN_ASR_ENDPOINT": "https://custom.example/v1/audio/asr/sse",

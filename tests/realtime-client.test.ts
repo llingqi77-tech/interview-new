@@ -122,6 +122,40 @@ test('上行采样率与 StepFun cookbook 一致：24kHz pcm16', () => {
   assert.equal(REALTIME_INPUT_SAMPLE_RATE, 24000);
 });
 
+test('asr-stream：专用凭证端点、16k session.update、累计文本 delta', async () => {
+  const tokenUrls: string[] = [];
+  const h = await makeClient({
+    protocol: 'asr-stream',
+    fetchFn: (async (url: string) => {
+      tokenUrls.push(String(url));
+      return new Response(JSON.stringify({ token: 'asr.token.sig', model: 'stepaudio-2.5-asr-stream' }), { status: 200 });
+    }) as typeof fetch,
+  });
+  h.client.start();
+  h.sockets[0].open();
+  await sleep(5);
+  assert.deepEqual(tokenUrls, ['/api/asr-stream-token']);
+  const update = h.sockets[0].sentJson().find((m) => m.type === 'session.update') as {
+    event_id: string;
+    session: { audio: { input: { format: { rate: number }; transcription: { model: string }; turn_detection: { type: string } } } };
+  };
+  assert.ok(update.event_id);
+  assert.equal(update.session.audio.input.format.rate, 16000);
+  assert.equal(update.session.audio.input.transcription.model, 'stepaudio-2.5-asr-stream');
+  assert.equal(update.session.audio.input.turn_detection.type, 'server_vad');
+  emitFrame(h, 'QUJD');
+  const append = h.sockets[0].sentJson().find((m) => m.type === 'input_audio_buffer.append') as { event_id?: string; audio: string };
+  assert.ok(append.event_id, 'ASR Stream append 必须带 event_id');
+  assert.equal(append.audio, 'QUJD');
+  h.sockets[0].emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_1', text: '你好' });
+  h.sockets[0].emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_1', text: '你好世界' });
+  assert.deepEqual(h.events.log.filter((entry) => entry.startsWith('transcript:')), [
+    'transcript:你好:false',
+    'transcript:你好世界:false',
+  ]);
+  h.client.dispose();
+});
+
 test('start：open 即发 session.update(server_vad)，麦克风流 → append 帧', async () => {
   const h = await makeClient();
   h.client.start();

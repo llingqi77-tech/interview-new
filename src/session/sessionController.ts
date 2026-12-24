@@ -166,6 +166,8 @@ export class SessionController {
   private discussionStartedAt = 0;
   private summaryTurnGranted = false;
   private inputLostOnReconnect = false;
+  /** 优先使用 StepFun 专用 ASR Stream；运行中断线后只回退一次旧 Realtime。 */
+  private preferStepFunAsrStream = true;
   private introDeadlineAttempted = false;
   private groupQaAnswers = 0;
   private groupQaQuestionReady = false;
@@ -412,8 +414,8 @@ export class SessionController {
 
   // ---------- Realtime ----------
 
-  async initRealtime(): Promise<void> {
-    if (this.router || this.realtime || this.realtimeTried || this.finished || this.disposed) return;
+  async initRealtime(forceRealtime = false): Promise<void> {
+    if (this.router || this.realtime || (this.realtimeTried && !forceRealtime) || this.finished || this.disposed) return;
     if (this.snap.caps?.realtimeAvailable === false || this.snap.caps?.asrProvider === 'minimax') {
       this.realtimeTried = true;
       this.store.set({realtimeStatus:'fallback',recordingHint:'使用 MiniMax 分段流式语音识别'});
@@ -1326,7 +1328,16 @@ export class SessionController {
   // ---------- 内部：Realtime ----------
 
   private async connectRouter(generation: number): Promise<RealtimeVoiceRouter> {
-    const create = this.deps.createRealtimeClient ?? ((opts: RealtimeClientOptions) => RealtimeClient.create(opts));
+    const create = this.deps.createRealtimeClient ?? (async (opts: RealtimeClientOptions) => {
+      if (this.preferStepFunAsrStream && this.snap.caps?.asrProvider === 'stepfun') {
+        try {
+          return await RealtimeClient.create({ ...opts, protocol: 'asr-stream' });
+        } catch (error) {
+          console.warn('StepFun ASR Stream 不可用，回退 Realtime:', error instanceof Error ? error.message : error);
+        }
+      }
+      return RealtimeClient.create(opts);
+    });
     return RealtimeVoiceRouter.connect({
       speakers: collectVoiceSpeakers(this.format, this.deps.roles),
       // AI 角色播报走 StepFun HTTP PCM 流；保留一条 Realtime 耳会话处理 VAD 与转写。
@@ -1398,7 +1409,7 @@ export class SessionController {
     this.store.set({recordingHint:'',userSpeaking:false});
     if (!text) { this.scheduleNextTurn(); return; }
     console.info('[voice-metrics] asr_final', {
-      path: 'stepfun_realtime',
+      path: this.realtime?.protocol === 'asr-stream' ? 'stepfun_asr_stream' : 'stepfun_realtime',
       chars: text.length,
       vad_to_final_ms: this.userVadStartedAt ? Date.now() - this.userVadStartedAt : null,
     });
@@ -1420,7 +1431,10 @@ export class SessionController {
     this.syncRealtimeInput();
     router.start();
     this.store.set({ realtimeStatus: router.ear.state === 'open' ? 'active' : 'connecting' });
-    console.info('[voice-metrics] realtime_path_active', { input: 'stepfun_realtime', output: 'stepfun_tts_http_sse' });
+    console.info('[voice-metrics] realtime_path_active', {
+      input: router.ear.protocol === 'asr-stream' ? 'stepfun_asr_stream' : 'stepfun_realtime',
+      output: 'stepfun_tts_http_sse',
+    });
   }
 
   private failRealtime(generation: number, err: unknown): void {
@@ -1435,12 +1449,18 @@ export class SessionController {
   private handleEarClosed(generation: number): void {
     if (generation !== this.realtimeGeneration) return;
     const dying = this.router;
+    const wasAsrStream = dying?.ear.protocol === 'asr-stream';
     this.router = null;
     this.realtime = null;
     this.realtimeSpeakingCharId = null;
     this.clearRealtimeFinalTimer();
     this.store.set({ realtimeStatus: 'fallback', micOn:false, userSpeaking: false, speakingCharId: null,recordingHint:'实时语音已断开，请重新点击使用按次录音。' });
     dying?.dispose();
+    if (wasAsrStream && this.preferStepFunAsrStream && !this.finished && !this.disposed) {
+      this.preferStepFunAsrStream = false;
+      this.store.set({ realtimeStatus: 'connecting', recordingHint: '流式识别不可用，正在回退 StepFun Realtime…' });
+      void this.initRealtime(true);
+    }
   }
 
   private onMouthPlayback(roleId: string | null, speaking: boolean): void {

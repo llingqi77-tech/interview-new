@@ -43,6 +43,7 @@ export interface RealtimeEvents {
   onReconnecting?(): void;
 }
 export type RealtimeState = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
+export type RealtimeProtocol = 'realtime' | 'asr-stream';
 
 /**
  * duplex：单连接双向（历史默认，耳+嘴同一把声音）
@@ -70,6 +71,8 @@ export interface MicHandle {
 
 export interface RealtimeClientOptions {
   events: RealtimeEvents;
+  /** realtime = 双向语音；asr-stream = StepFun 专用流式语音识别。 */
+  protocol?: RealtimeProtocol;
   voice?: string;
   /** 覆盖 WS 地址（默认同源 /api/realtime?token=...） */
   wsUrl?: string;
@@ -191,6 +194,8 @@ interface ResolvedOptions extends RealtimeClientOptions {
   /** 握手超时；到点主动 close，交给重试 / 备用地址 / 降级 */
   handshakeTimeoutMs: number;
   model: string;
+  protocol: RealtimeProtocol;
+  inputSampleRate: number;
   refreshUrl?: (url: string) => Promise<string>;
 }
 
@@ -200,9 +205,11 @@ export class RealtimeClient {
    */
   static async create(opts: RealtimeClientOptions): Promise<RealtimeClient> {
     const fetchFn = opts.fetchFn ?? fetch;
+    const protocol = opts.protocol ?? 'realtime';
+    const tokenUrl = opts.tokenUrl ?? (protocol === 'asr-stream' ? '/api/asr-stream-token' : '/api/realtime-token');
     let res: Response;
     try {
-      res = await fetchFn(opts.tokenUrl ?? '/api/realtime-token', { method: 'POST' });
+      res = await fetchFn(tokenUrl, { method: 'POST' });
     } catch (err) {
       throw new RealtimeUnavailableError(`realtime-token 请求失败: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -214,13 +221,13 @@ export class RealtimeClient {
       ws_port?: number | string;
       ws_url?: string;
     };
-    const sameOrigin = opts.wsUrl ?? defaultWsUrl(cfg.token);
+    const sameOrigin = opts.wsUrl ?? defaultWsUrl(cfg.token, undefined, protocol);
     // Public DNS names are Vercel aliases, so never infer an ECS-only port from the
     // browser hostname. Only use an explicitly configured/verified WS URL as backup.
     const primary = opts.wsUrl ?? sameOrigin;
-    const fallbackUrl = opts.wsFallbackUrl ?? (!opts.wsUrl ? configuredWsUrl(cfg.ws_url, cfg.token) : null);
+    const fallbackUrl = opts.wsFallbackUrl ?? (!opts.wsUrl ? configuredWsUrl(cfg.ws_url, cfg.token, protocol) : null);
     const refreshUrl = async (current: string) => {
-      const next = await fetchFn(opts.tokenUrl ?? '/api/realtime-token', {method:'POST',signal:AbortSignal.timeout(8000)});
+      const next = await fetchFn(tokenUrl, {method:'POST',signal:AbortSignal.timeout(8000)});
       if (!next.ok) throw new RealtimeUnavailableError('realtime credential refresh failed');
       const fresh = await next.json() as {token:string};
       if (!fresh.token) throw new RealtimeUnavailableError('realtime credential missing');
@@ -228,7 +235,7 @@ export class RealtimeClient {
       url.searchParams.set('token',fresh.token);
       return current.startsWith('/') ? url.pathname + url.search : url.href;
     };
-    return new RealtimeClient({ ...opts, url: primary, fallbackUrl, model: cfg.model, refreshUrl });
+    return new RealtimeClient({ ...opts, protocol, url: primary, fallbackUrl, model: cfg.model, refreshUrl });
   }
 
   private readonly opts: ResolvedOptions;
@@ -300,11 +307,17 @@ export class RealtimeClient {
       handshakeTimeoutMs: opts.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
       fallbackUrl: opts.fallbackUrl ?? null,
       now: opts.now ?? Date.now,
+      protocol: opts.protocol ?? 'realtime',
+      inputSampleRate: opts.protocol === 'asr-stream' ? 16000 : REALTIME_INPUT_SAMPLE_RATE,
     };
   }
 
   get state(): RealtimeState {
     return this._state;
+  }
+
+  get protocol(): RealtimeProtocol {
+    return this.opts.protocol;
   }
 
   isInputInFlight(): boolean { return this.inputInFlight; }
@@ -399,7 +412,7 @@ export class RealtimeClient {
           // The live provider rejects input_audio_buffer.commit in server_vad mode.
           // Continue the PCM timeline with real-time silence after stopping hardware,
           // so VAD closes the utterance naturally without dropping its last words.
-          const silence = int16ArrayToBase64(new Int16Array(REALTIME_INPUT_SAMPLE_RATE / 10));
+          const silence = int16ArrayToBase64(new Int16Array(this.opts.inputSampleRate / 10));
           let sentMs = 0;
           const tail = () => {
             if (settled) return;
@@ -429,10 +442,50 @@ export class RealtimeClient {
   setSilenceDuration(ms: number): void {
     if (this.opts.silenceDurationMs === ms) return;
     this.opts.silenceDurationMs = ms;
-    if (this._state === 'open') this.sendJson({type:'session.update', session:{turn_detection:{
-      type:'server_vad', prefix_padding_ms:500, silence_duration_ms:ms,
-      energy_awakeness_threshold:this.opts.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
-    }}});
+    if (this._state === 'open') this.sendJson(this.sessionUpdate(ms));
+  }
+
+  private sessionUpdate(silenceDurationMs = this.opts.silenceDurationMs ?? 100): Record<string, unknown> {
+    if (this.opts.protocol === 'asr-stream') {
+      return {
+        event_id: this.nextEventId(),
+        type: 'session.update',
+        session: {
+          audio: {
+            input: {
+              format: { type: 'pcm', codec: 'pcm_s16le', rate: this.opts.inputSampleRate, bits: 16, channel: 1 },
+              transcription: {
+                model: this.opts.model,
+                language: 'zh',
+                prompt: '请准确记录面试讨论中的语音内容，保留人名、岗位、公司和数字。',
+                full_rerun_on_commit: false,
+                enable_itn: true,
+              },
+              turn_detection: {
+                type: 'server_vad',
+                silence_duration_ms: silenceDurationMs,
+                threshold: 0.5,
+              },
+            },
+          },
+        },
+      };
+    }
+    return {
+      type: 'session.update',
+      session: {
+        turn_detection: {
+          type: 'server_vad',
+          prefix_padding_ms: 500,
+          silence_duration_ms: silenceDurationMs,
+          energy_awakeness_threshold: this.opts.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
+        },
+      },
+    };
+  }
+
+  private nextEventId(): string {
+    return `event_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   }
 
   /**
@@ -536,25 +589,29 @@ export class RealtimeClient {
         return;
       }
       // 会话配置：开启服务端 VAD + 台词播报指令（AI 语音走 response.audio，模型自由发挥被 response.cancel 抑制）
-      const session: Record<string, unknown> = {
-        modalities: ['text', 'audio'],
-        instructions:
-          this.opts.instructions ??
-          (this.channel === 'ear' ? DEFAULT_EAR_INSTRUCTIONS : DEFAULT_BROADCAST_INSTRUCTIONS),
-        ...(this.opts.voice ? { voice: this.opts.voice } : {}),
-        input_audio_format: 'pcm16',
-        output_audio_format: 'pcm16',
-      };
-      // 嘴会话关闭 VAD：不接收麦克风，避免空转推理；文档默认即关闭。
-      if (this.channel !== 'mouth') {
-        session.turn_detection = {
-          type: 'server_vad',
-          prefix_padding_ms: 500,
-          silence_duration_ms: this.opts.silenceDurationMs ?? 100,
-          energy_awakeness_threshold: this.opts.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
+      if (this.opts.protocol === 'asr-stream') {
+        this.sendJson(this.sessionUpdate());
+      } else {
+        const session: Record<string, unknown> = {
+          modalities: ['text', 'audio'],
+          instructions:
+            this.opts.instructions ??
+            (this.channel === 'ear' ? DEFAULT_EAR_INSTRUCTIONS : DEFAULT_BROADCAST_INSTRUCTIONS),
+          ...(this.opts.voice ? { voice: this.opts.voice } : {}),
+          input_audio_format: 'pcm16',
+          output_audio_format: 'pcm16',
         };
+        // 嘴会话关闭 VAD：不接收麦克风，避免空转推理；文档默认即关闭。
+        if (this.channel !== 'mouth') {
+          session.turn_detection = {
+            type: 'server_vad',
+            prefix_padding_ms: 500,
+            silence_duration_ms: this.opts.silenceDurationMs ?? 100,
+            energy_awakeness_threshold: this.opts.vadThreshold ?? DEFAULT_VAD_THRESHOLD,
+          };
+        }
+        this.sendJson({ type: 'session.update', session });
       }
-      this.sendJson({ type: 'session.update', session });
       this._state = 'open';
       this.events.onOpen?.();
       // 麦克风必须等上游 session.created/updated 之后再开：
@@ -697,7 +754,8 @@ export class RealtimeClient {
           if (this.currentSpeechId === 'current') this.currentSpeechId = id;
         }
         this.pendingInputs.add(id);
-        const text = typeof msg.transcript === 'string' ? msg.transcript
+        const text = typeof msg.text === 'string' ? msg.text
+          : typeof msg.transcript === 'string' ? msg.transcript
           : (this.inputText.get(id) ?? '') + (msg.delta ?? '');
         this.inputText.set(id, text);
         if (text.trim()) this.events.onUserTranscript({text, isFinal:false, utteranceId:id});
@@ -900,7 +958,7 @@ export class RealtimeClient {
       this.events.onClose();
     }, this.opts.micTimeoutMs ?? 8000);
     try {
-      const micFactory = this.opts.micFactory ?? defaultMicFactory;
+      const micFactory = this.opts.micFactory ?? ((onFrame) => defaultMicFactory(onFrame, this.opts.inputSampleRate));
       const handle = await micFactory((pcm16Base64, pcm16) => {
         if (generation !== this.micGeneration || this.muted || this.inputFinishing || !this.upstreamConfigured || this._state !== 'open') return;
         // 全双工回声抑制：AI 正在出声时，麦克风收到的基本是自己的声音。
@@ -959,7 +1017,10 @@ export class RealtimeClient {
   private sendJson(obj: Record<string, unknown>): void {
     if (this.ws && this.ws.readyState === 1) {
       try {
-        this.ws.send(JSON.stringify(obj));
+        const payload = this.opts.protocol === 'asr-stream' && !obj.event_id
+          ? { event_id: this.nextEventId(), ...obj }
+          : obj;
+        this.ws.send(JSON.stringify(payload));
       } catch {
         // 发送失败由 onclose 兜底
       }
@@ -967,12 +1028,12 @@ export class RealtimeClient {
   }
 }
 
-function configuredWsUrl(raw: string | undefined, token: string): string | null {
+function configuredWsUrl(raw: string | undefined, token: string, protocol: RealtimeProtocol): string | null {
   if (!raw) return null;
   try {
     const url = new URL(raw);
     if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password ||
-      url.pathname !== '/api/realtime' ||
+      url.pathname !== (protocol === 'asr-stream' ? '/api/asr-stream' : '/api/realtime') ||
       (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.protocol !== 'wss:')) return null;
     url.hash = '';
     url.search = '';
@@ -981,9 +1042,10 @@ function configuredWsUrl(raw: string | undefined, token: string): string | null 
   } catch { return null; }
 }
 
-function defaultWsUrl(token: string, port?: number): string {
-  if (typeof window === 'undefined') return `/api/realtime?token=${encodeURIComponent(token)}`; // 测试/SSR（wsFactory 会覆盖）
-  const url = new URL('/api/realtime', window.location.href);
+function defaultWsUrl(token: string, port: number | undefined, protocol: RealtimeProtocol): string {
+  const path = protocol === 'asr-stream' ? '/api/asr-stream' : '/api/realtime';
+  if (typeof window === 'undefined') return `${path}?token=${encodeURIComponent(token)}`; // 测试/SSR（wsFactory 会覆盖）
+  const url = new URL(path, window.location.href);
   url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   if (port) url.port = String(port);
   url.searchParams.set('token', token);
@@ -995,7 +1057,8 @@ function defaultWsUrl(token: string, port?: number): string {
  * AudioWorklet 优先、ScriptProcessor 兜底（iOS Safari 兼容）
  */
 async function defaultMicFactory(
-  onFrame: (pcm16Base64: string, pcm16?: Int16Array) => void
+  onFrame: (pcm16Base64: string, pcm16?: Int16Array) => void,
+  sampleRate = REALTIME_INPUT_SAMPLE_RATE,
 ): Promise<MicHandle> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
@@ -1017,7 +1080,7 @@ async function defaultMicFactory(
   if (ctx.state === 'suspended') await ctx.resume();
   const source = ctx.createMediaStreamSource(stream);
   const emit = (input: Float32Array) => {
-    const pcm16 = downsampleToPcm16(input, ctx.sampleRate, REALTIME_INPUT_SAMPLE_RATE);
+    const pcm16 = downsampleToPcm16(input, ctx.sampleRate, sampleRate);
     onFrame(int16ArrayToBase64(pcm16), pcm16);
   };
 

@@ -33,6 +33,10 @@ var Config = struct {
 		Endpoint string
 		Model    string
 	}
+	ASRStream struct {
+		Endpoint string
+		Model    string
+	}
 }{
 	TTS: struct {
 		Endpoint string
@@ -54,6 +58,13 @@ var Config = struct {
 	}{
 		Endpoint: "wss://api.stepfun.com/v1/realtime",
 		Model:    "step-audio-2-mini",
+	},
+	ASRStream: struct {
+		Endpoint string
+		Model    string
+	}{
+		Endpoint: "wss://api.stepfun.com/v1/realtime/asr/stream",
+		Model:    "stepaudio-2.5-asr-stream",
 	},
 }
 
@@ -143,6 +154,19 @@ func ASRTarget(getenv func(string) string) (endpoint, model string) {
 	model = strings.TrimSpace(getenv("STEPFUN_ASR_MODEL"))
 	if model == "" {
 		model = Config.ASR.Model
+	}
+	return endpoint, model
+}
+
+// ASRStreamTarget 运行时解析专用双向流式识别模型/端点（env 覆盖优先）。
+func ASRStreamTarget(getenv func(string) string) (endpoint, model string) {
+	endpoint = strings.TrimSpace(getenv("STEPFUN_ASR_STREAM_ENDPOINT"))
+	if endpoint == "" {
+		endpoint = Config.ASRStream.Endpoint
+	}
+	model = strings.TrimSpace(getenv("STEPFUN_ASR_STREAM_MODEL"))
+	if model == "" {
+		model = Config.ASRStream.Model
 	}
 	return endpoint, model
 }
