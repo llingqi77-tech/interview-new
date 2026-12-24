@@ -38,7 +38,7 @@ func (s *Server) handleTTSToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.useStepTTS() {
-		_, model := stepfun.RealtimeTarget(s.getenv)
+		_, model := stepfun.TTSRealtimeTarget(s.getenv)
 		httpx.JSON(w, 200, map[string]any{"provider": "stepfun", "model": model, "voice_id": "elegantgentle-female"})
 		return
 	}
@@ -275,15 +275,24 @@ func (s *Server) handleRealtimeToken(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	issued, err := stepfun.IssueToken(key, "realtime", nil)
+	endpoint, model, route, err := s.resolveRealtimeTarget(r, key)
+	if err != nil {
+		httpx.JSON(w, 503, map[string]any{
+			"error": "STEPFUN_REALTIME_UNAVAILABLE", "message": err.Error(),
+			"fallback": "push-to-talk",
+		})
+		return
+	}
+	issued, err := stepfun.IssueToken(key, "realtime", map[string]string{
+		"endpoint": endpoint, "model": model, "route": route,
+	})
 	if err != nil {
 		httpx.Err(w, 500, err.Error())
 		return
 	}
-	endpoint, model := stepfun.RealtimeTarget(s.getenv)
 	payload := map[string]any{
 		"token": issued.Token, "expires_in": issued.ExpiresIn, "expires_at": issued.ExpiresAt,
-		"endpoint": endpoint, "model": model,
+		"endpoint": endpoint, "model": model, "route": route,
 	}
 	// Public apex/www hostnames are Vercel aliases, not ECS WS endpoints. Keep the
 	// browser on same-origin /api/realtime; Vercel's server-side bridge chooses ECS.
