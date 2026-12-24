@@ -191,7 +191,7 @@ test('MiniMax ASR provider probe selects segmented ASR without StepFun realtime'
   assert.equal(posts,1);
 });
 
-test('MiniMax recording is normalized to a complete WAV before streaming', async () => {
+test('MiniMax VAD segments are normalized to WAV before streaming', async () => {
   let calls=0;
   const payloads:string[]=[];
   const formats:string[]=[];
@@ -216,14 +216,14 @@ test('MiniMax recording is normalized to a complete WAV before streaming', async
       await new Promise(resolve=>setTimeout(resolve,1000));
     }
     const result=await voice.stopAsr();
-    assert.ok(calls>=1,`expected a complete MiniMax audio container, got ${calls}`);
+    assert.ok(calls>=2,`expected two VAD segments, got ${calls}`);
     assert.ok(payloads.every(Boolean));
     assert.ok(formats.every(format=>format==='wav'),`expected WAV normalization, got ${formats.join(',')}`);
     const wav=Buffer.from(payloads[0],'base64');
     assert.equal(wav.toString('ascii',0,4),'RIFF');
     assert.equal(wav.toString('ascii',8,12),'WAVE');
     assert.ok(partials.length>=2,'SSE deltas should update the live subtitle');
-    assert.match(result,/第一段观点|第二段补充/);
+    assert.match(result,/第一段观点/);assert.match(result,/第二段补充/);
     assert.equal(final,result);
   }finally{clearInterval(poll);voice.dispose()}
 });
