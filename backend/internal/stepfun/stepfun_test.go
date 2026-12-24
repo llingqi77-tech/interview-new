@@ -54,8 +54,8 @@ func TestRealtimeTargetOverride(t *testing.T) {
 		t.Fatalf("覆盖失效: %s %s", ep, model)
 	}
 	ep, model = RealtimeTarget(func(string) string { return "" })
-	if ep != Config.Realtime.Endpoint || model != Config.Realtime.Model {
-		t.Fatal("默认值失效")
+	if ep != "wss://api.stepfun.com/step_plan/v1/realtime" || model != "stepaudio-2.5-realtime" {
+		t.Fatalf("Step Plan 默认值失效: %s %s", ep, model)
 	}
 }
 

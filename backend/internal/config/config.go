@@ -63,6 +63,7 @@ var Groups = []Group{
 			{Key: "TTS_PROVIDER", Label: "播报服务", Placeholder: "stepfun", Hint: "默认 stepfun；仅在 Qwen 凭证有效时选择 qwen"},
 			{Key: "STEPFUN_ASR_MODEL", Label: "识别模型", Placeholder: "stepaudio-2.5-asr"},
 			{Key: "STEPFUN_REALTIME_MODEL", Label: "实时模型", Placeholder: "stepaudio-2.5-realtime"},
+			{Key: "STEPFUN_REALTIME_ENDPOINT", Label: "实时模型端点", Placeholder: "wss://api.stepfun.com/step_plan/v1/realtime", Hint: "Step Plan 使用 /step_plan/v1/realtime；按量账号可改为 /v1/realtime"},
 			{Key: "STEPFUN_ASR_STREAM_MODEL", Label: "流式识别模型", Placeholder: "stepaudio-2.5-asr-stream", Hint: "专用双向流式 ASR；不可用时自动回退 Realtime"},
 			{Key: "STEPFUN_ASR_STREAM_ENDPOINT", Label: "流式识别端点", Placeholder: "wss://api.stepfun.com/v1/realtime/asr/stream"},
 			{Key: "OPENAI_NEXT_API_KEY", Label: "OpenAI Next API Key", Secret: true},
