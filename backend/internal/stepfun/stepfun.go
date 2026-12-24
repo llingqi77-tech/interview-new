@@ -16,8 +16,8 @@ import (
 const TokenTTLSeconds = 15 * 60
 
 // Config 是 StepFun 接入规格（附录 G）。
-// 2026-12 实测：账号只有 step-audio-2-mini（实时语音）有额度，ASR / TTS 全部 402。
-// Realtime 默认因此是 step-audio-2-mini；ASR / TTS 保留 2.5 默认值，额度恢复后直接生效。
+// Step Plan 账号通过 /step_plan/v1/realtime 使用 stepaudio-2.5-realtime。
+// 按量账号仍可用 STEPFUN_REALTIME_ENDPOINT / STEPFUN_REALTIME_MODEL 覆盖。
 // 模型名与端点都能用环境变量覆盖：STEPFUN_ASR_MODEL / STEPFUN_TTS_MODEL /
 // STEPFUN_REALTIME_MODEL 及对应的 _ENDPOINT。
 var Config = struct {
@@ -56,8 +56,8 @@ var Config = struct {
 		Endpoint string
 		Model    string
 	}{
-		Endpoint: "wss://api.stepfun.com/v1/realtime",
-		Model:    "step-audio-2-mini",
+		Endpoint: "wss://api.stepfun.com/step_plan/v1/realtime",
+		Model:    "stepaudio-2.5-realtime",
 	},
 	ASRStream: struct {
 		Endpoint string

@@ -11,7 +11,7 @@
 |---|---|
 | 请求方式 | WebSocket |
 | 端点 | `wss://api.stepfun.com/v1/realtime?model=<model>` |
-| 模型 | 当前默认 `step-audio-2-mini`（2026-12 实测：账号只有它有实时额度）。同端点还支持 `stepaudio-2.5-realtime`、`stepaudio-3-realtime-preview`、`step-1o-audio`、`step-audio-2`、`step-audio-r1.5`，用 `STEPFUN_REALTIME_MODEL` 覆盖 |
+| 模型 | Step Plan 默认 `stepaudio-2.5-realtime`，端点 `wss://api.stepfun.com/step_plan/v1/realtime`。按量账号可用 `STEPFUN_REALTIME_ENDPOINT` / `STEPFUN_REALTIME_MODEL` 覆盖 |
 | 鉴权 | 请求头 `Authorization: Bearer <STEPFUN_API_KEY>`（原始 key，无 ephemeral token 机制） |
 
 **关键结论（影响 A4 分支）：浏览器 `WebSocket` API 无法设置自定义请求头**，官方文档也未提供
