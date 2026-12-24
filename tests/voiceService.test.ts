@@ -83,6 +83,23 @@ class MockAudioContext {
   async close() {}
 }
 
+class MockOfflineAudioContext {
+  destination = {};
+  length: number;
+  constructor(_channels: number, length: number, _sampleRate: number) {
+    this.length = length;
+  }
+  async decodeAudioData(_data: ArrayBuffer) {
+    return { duration: 1, getChannelData: () => new Float32Array(24000) };
+  }
+  createBufferSource() {
+    return { buffer: null as unknown, connect() {}, start() {} };
+  }
+  async startRendering() {
+    return { getChannelData: () => new Float32Array(this.length) };
+  }
+}
+
 class MockMediaRecorder {
   static instances: MockMediaRecorder[] = [];
   state = 'inactive';
@@ -107,6 +124,7 @@ class MockMediaRecorder {
 function installBrowserMocks() {
   (globalThis as any).WebSocket = MockWebSocket;
   (globalThis as any).AudioContext = MockAudioContext;
+  (globalThis as any).OfflineAudioContext = MockOfflineAudioContext;
   (globalThis as any).MediaRecorder = MockMediaRecorder;
   Object.defineProperty(globalThis.navigator, 'mediaDevices', {
     configurable: true,
@@ -173,12 +191,13 @@ test('MiniMax ASR provider probe selects segmented ASR without StepFun realtime'
   assert.equal(posts,1);
 });
 
-test('MiniMax VAD segments stream delta text then merge final segments in order', async () => {
+test('MiniMax recording is normalized to a complete WAV before streaming', async () => {
   let calls=0;
   const payloads:string[]=[];
+  const formats:string[]=[];
   globalThis.fetch=(async(url:string,init?:any)=>{
     if(String(url)==='/api/asr'){
-      calls++;payloads.push(JSON.parse(init.body).audio);
+      calls++;const payload=JSON.parse(init.body);payloads.push(payload.audio);formats.push(payload.format.type);
       const word=calls===1?'第一段观点':'第二段补充';
       return new Response(`event: delta\ndata: ${JSON.stringify({delta:word})}\n\nevent: done\ndata: ${JSON.stringify({text:word})}\n\n`,{status:200,headers:{'Content-Type':'text/event-stream'}});
     }
@@ -199,6 +218,10 @@ test('MiniMax VAD segments stream delta text then merge final segments in order'
     const result=await voice.stopAsr();
     assert.ok(calls>=1,`expected a complete MiniMax audio container, got ${calls}`);
     assert.ok(payloads.every(Boolean));
+    assert.ok(formats.every(format=>format==='wav'),`expected WAV normalization, got ${formats.join(',')}`);
+    const wav=Buffer.from(payloads[0],'base64');
+    assert.equal(wav.toString('ascii',0,4),'RIFF');
+    assert.equal(wav.toString('ascii',8,12),'WAVE');
     assert.ok(partials.length>=2,'SSE deltas should update the live subtitle');
     assert.match(result,/第一段观点|第二段补充/);
     assert.equal(final,result);
