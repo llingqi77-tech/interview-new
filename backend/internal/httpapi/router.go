@@ -60,6 +60,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/tts-token", s.handleTTSToken)
 	mux.HandleFunc("/api/realtime-token", s.handleRealtimeToken)
 	mux.HandleFunc("/api/realtime", s.Realtime.Handle)
+	mux.HandleFunc("/api/asr-stream-token", s.handleASRStreamToken)
+	mux.HandleFunc("/api/asr-stream", s.Realtime.HandleASRStream)
 
 	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/sessions/", s.handleSessions)

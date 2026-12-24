@@ -6,6 +6,7 @@ package realtime
 import (
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,22 @@ func closeWith(c *websocket.Conn, code int, reason string) {
 
 // Handle 处理 /api/realtime?token=<短时凭证> 的 upgrade 请求。
 func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
+	p.handle(w, r, func(getenv func(string) string) string {
+		endpoint, model := stepfun.RealtimeTarget(getenv)
+		return endpoint + "?model=" + url.QueryEscape(model)
+	})
+}
+
+// HandleASRStream 处理 /api/asr-stream?token=<短时凭证> 的 upgrade 请求。
+// StepFun 专用流式 ASR 的模型在 session.update 中指定，不走 Realtime 的 query model。
+func (p *Proxy) HandleASRStream(w http.ResponseWriter, r *http.Request) {
+	p.handle(w, r, func(getenv func(string) string) string {
+		endpoint, _ := stepfun.ASRStreamTarget(getenv)
+		return endpoint
+	})
+}
+
+func (p *Proxy) handle(w http.ResponseWriter, r *http.Request, target func(func(string) string) string) {
 	key := strings.TrimSpace(p.Getenv("STEPFUN_API_KEY"))
 	if key == "" {
 		http.Error(w, "STEPFUN_NOT_CONFIGURED", http.StatusServiceUnavailable)
@@ -80,12 +97,10 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 	defer p.active.Add(-1)
 	defer client.Close()
 
-	endpoint, model := stepfun.RealtimeTarget(p.Getenv)
-	url := endpoint + "?model=" + model
 	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+key)
-	upstream, resp, err := dialer.DialContext(r.Context(), url, header)
+	upstream, resp, err := dialer.DialContext(r.Context(), target(p.Getenv), header)
 	if err != nil {
 		// 上游并发槽满时直接回 HTTP 429：必须关掉浏览器侧，否则连接挂住。
 		reason := "upstream error"
