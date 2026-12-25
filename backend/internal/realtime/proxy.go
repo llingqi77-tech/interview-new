@@ -111,7 +111,10 @@ func (p *Proxy) HandleASRStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request, target func(func(string) string, map[string]any) string) {
-	key := strings.TrimSpace(p.Getenv("STEPFUN_API_KEY"))
+	key := strings.TrimSpace(p.Getenv("STEPFUN_REALTIME_API_KEY"))
+	if key == "" {
+		key = strings.TrimSpace(p.Getenv("STEPFUN_API_KEY"))
+	}
 	if key == "" {
 		http.Error(w, "STEPFUN_NOT_CONFIGURED", http.StatusServiceUnavailable)
 		return
