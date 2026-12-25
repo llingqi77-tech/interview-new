@@ -60,6 +60,7 @@ var Groups = []Group{
 			{Key: "MINIMAX_BASE_URL", Label: "MiniMax ASR Base URL", Placeholder: "https://api.minimax.io", Hint: "国际站用 api.minimax.io；国内账号按控制台地域填写"},
 			{Key: "MINIMAX_ASR_MODEL", Label: "MiniMax ASR 模型", Placeholder: "asr-1.0"},
 			{Key: "STEPFUN_API_KEY", Label: "API Key", Secret: true},
+			{Key: "STEPFUN_REALTIME_API_KEY", Label: "Realtime API Key", Secret: true, Hint: "可选：专门用于 Step Plan 2.5 Realtime / 流式 ASR；留空则复用上面的 API Key"},
 			{Key: "TTS_PROVIDER", Label: "播报服务", Placeholder: "stepfun", Hint: "默认 stepfun；仅在 Qwen 凭证有效时选择 qwen"},
 			{Key: "STEPFUN_ASR_MODEL", Label: "识别模型", Placeholder: "stepaudio-2.5-asr"},
 			{Key: "STEPFUN_REALTIME_MODEL", Label: "实时模型", Placeholder: "stepaudio-2.5-realtime"},

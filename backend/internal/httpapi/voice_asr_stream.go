@@ -19,10 +19,10 @@ func (s *Server) handleASRStreamToken(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	key := s.stepfunKey()
+	key := s.realtimeKey()
 	if key == "" {
 		httpx.JSON(w, 503, map[string]any{
-			"error": "STEPFUN_NOT_CONFIGURED", "message": "服务端未配置 STEPFUN_API_KEY",
+			"error": "STEPFUN_NOT_CONFIGURED", "message": "服务端未配置 STEPFUN_REALTIME_API_KEY 或 STEPFUN_API_KEY",
 			"fallback": "realtime",
 		})
 		return

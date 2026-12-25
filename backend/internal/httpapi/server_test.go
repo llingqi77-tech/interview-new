@@ -264,6 +264,24 @@ func TestRealtimeTokenUsesStepPlanWhenProbeSucceeds(t *testing.T) {
 	}
 }
 
+func TestRealtimeTokenUsesDedicatedRealtimeKey(t *testing.T) {
+	t.Setenv("STEPFUN_API_KEY", "tts-key")
+	t.Setenv("STEPFUN_REALTIME_API_KEY", "realtime-key")
+	srv, ts := newTestServer(t)
+	seen := ""
+	srv.RealtimeProbe = func(_ context.Context, key, _, _ string) error {
+		seen = key
+		return nil
+	}
+	code, body := doJSON(t, ts, "POST", "/api/realtime-token", nil)
+	if code != 200 || body["route"] != "step_plan" {
+		t.Fatalf("dedicated realtime key: %d %v", code, body)
+	}
+	if seen != "realtime-key" {
+		t.Fatalf("probe used wrong key: %q", seen)
+	}
+}
+
 // 配置门控与降级契约。
 func TestDegradationContracts(t *testing.T) {
 	_, ts := newTestServer(t)

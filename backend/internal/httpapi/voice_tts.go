@@ -266,11 +266,11 @@ func (s *Server) handleRealtimeToken(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	key := s.stepfunKey()
+	key := s.realtimeKey()
 	if key == "" {
 		httpx.JSON(w, 503, map[string]any{
 			"error":    "STEPFUN_NOT_CONFIGURED",
-			"message":  "服务端未配置 STEPFUN_API_KEY，实时语音不可用，将降级为按键说话/手动输入",
+			"message":  "服务端未配置 STEPFUN_REALTIME_API_KEY 或 STEPFUN_API_KEY，实时语音不可用，将降级为按键说话/手动输入",
 			"fallback": "push-to-talk",
 		})
 		return

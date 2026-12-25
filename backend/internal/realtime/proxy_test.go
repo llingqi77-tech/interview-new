@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+
+	"interview/backend/internal/stepfun"
 )
 
 // 回归：1004/1005/1006 是协议保留值，不能作为可发送的关闭码；
@@ -95,6 +97,33 @@ func TestHandleRejectsBadToken(t *testing.T) {
 	}
 	if p.Active() != 0 {
 		t.Fatalf("鉴权失败不该增加活跃计数，实际 %d", p.Active())
+	}
+}
+
+func TestHandleRejectsTokenSignedWithSharedTTSKey(t *testing.T) {
+	p := NewProxy(func(k string) string {
+		switch k {
+		case "STEPFUN_API_KEY":
+			return "tts-key"
+		case "STEPFUN_REALTIME_API_KEY":
+			return "realtime-key"
+		default:
+			return ""
+		}
+	})
+	ts := httptest.NewServer(http.HandlerFunc(p.Handle))
+	defer ts.Close()
+	issued, err := stepfun.IssueToken("tts-key", "realtime", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(ts.URL + "/api/realtime?token=" + issued.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("shared TTS key must not authenticate realtime proxy: %d", resp.StatusCode)
 	}
 }
 

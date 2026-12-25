@@ -18,6 +18,15 @@ const (
 
 func (s *Server) stepfunKey() string { return strings.TrimSpace(s.getenv("STEPFUN_API_KEY")) }
 
+// realtimeKey 独立于播报 Key：可单独替换支持 Step Plan 2.5 的新 Key，
+// 不影响仍使用 step-audio-2-mini 的 AI 播报链路。
+func (s *Server) realtimeKey() string {
+	if key := strings.TrimSpace(s.getenv("STEPFUN_REALTIME_API_KEY")); key != "" {
+		return key
+	}
+	return s.stepfunKey()
+}
+
 // pipeUpstreamSSE 逐 data 行回调（[DONE] 与注释行跳过）。
 func pipeUpstreamSSE(body io.Reader, onData func(string)) error {
 	reader := bufio.NewReaderSize(body, 64*1024)
